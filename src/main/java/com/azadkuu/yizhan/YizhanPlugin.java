@@ -1,5 +1,6 @@
 package com.azadkuu.yizhan;
 
+import com.azadkuu.yizhan.api.ApiServer;
 import com.azadkuu.yizhan.command.YizhanCommand;
 import com.azadkuu.yizhan.config.PluginConfig;
 import com.azadkuu.yizhan.gui.GuiManager;
@@ -26,6 +27,7 @@ public final class YizhanPlugin extends JavaPlugin {
     private NotificationService notificationService;
     private MailboxService mailboxService;
     private GuiManager guiManager;
+    private ApiServer apiServer;
     private com.azadkuu.yizhan.util.LinkGuard linkGuard;
     private int deliveryTaskId = -1;
     private int notificationTaskId = -1;
@@ -84,6 +86,8 @@ public final class YizhanPlugin extends JavaPlugin {
                         new NotificationTask(this, notificationService), 100L, 100L)
                 .getTaskId();
 
+        startApi();
+
         getLogger().info("Yizhan 已启用, server-id=" + config.getServerId()
                 + ", 轮询间隔=" + config.getPollIntervalSeconds() + "s"
                 + ", 默认缓冲=" + config.getDefaultBufferSeconds() + "s"
@@ -93,6 +97,7 @@ public final class YizhanPlugin extends JavaPlugin {
 
     @Override
     public void onDisable() {
+        stopApi();
         if (deliveryTaskId != -1) {
             getServer().getScheduler().cancelTask(deliveryTaskId);
             deliveryTaskId = -1;
@@ -111,6 +116,8 @@ public final class YizhanPlugin extends JavaPlugin {
     public void reload() {
         reloadConfig();
         config.load(getConfig());
+        stopApi();
+        startApi();
         this.linkGuard = new com.azadkuu.yizhan.util.LinkGuard(config.getLinkWhitelist());
         getLogger().info("配置已重载, debug=" + config.isDebug()
                 + ", 链接白名单=" + config.getLinkWhitelist());
@@ -119,6 +126,32 @@ public final class YizhanPlugin extends JavaPlugin {
 
     public com.azadkuu.yizhan.util.LinkGuard getLinkGuard() {
         return linkGuard;
+    }
+
+    /** 只在 api.enabled=true 时启动；端口/密钥都在 config.yml 里，日志不打印密钥。 */
+    private void startApi() {
+        if (!config.isApiEnabled() || apiServer != null) {
+            return;
+        }
+        ApiServer server = new ApiServer(this);
+        try {
+            server.start();
+            this.apiServer = server.isRunning() ? server : null;
+        } catch (Exception ex) {
+            getLogger().warning("API 启动失败: " + ex.getMessage());
+            this.apiServer = null;
+        }
+    }
+
+    private void stopApi() {
+        if (apiServer != null) {
+            apiServer.stop();
+            apiServer = null;
+        }
+    }
+
+    public ApiServer getApiServer() {
+        return apiServer;
     }
 
     private void logItemFilter() {

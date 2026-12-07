@@ -306,6 +306,150 @@ allowed-items:
 
 **排查物品键值**：手持目标物品执行 `/yizhan debugitem`，会直接打印该物品的 PDC 键值对与 `custom_data` 键值对（形如 `nexo:item_id = "coin"`）、CustomModelData 和拦截判定。把命名空间补进 `blocked-namespaces` 即可拦截，或把 `key` / `value` 填进 `allowed-items` 精确豁免。开启 `debug: true` 后，拦截与发货事件也会写入控制台日志。
 
+## HTTP API（礼物投递）
+
+给外部网站用：网站只能传「礼物 id + 数量」，物品完全由插件的 `config.yml` 决定（**不接受**任意物品 / NBT / 组件，从根上杜绝注入）。投递目标是玩家**邮箱**，玩家离线也能收到，上线后在邮箱里领取。
+
+默认**关闭**，且只在需要收礼物的那台子服上打开一份（多台同时开会出现「同一订单在两台各发一次」）。接口只监听 `127.0.0.1`，外部访问必须走 SSH 隧道。
+
+### 配置
+
+```yaml
+api:
+  enabled: false            # 打开后才启动监听
+  host: 127.0.0.1           # 只监听回环地址
+  port: 8791
+  api-key: ""               # 必填；留空会拒绝启动并打警告（openssl rand -hex 32）
+  max-body-bytes: 8192      # 请求体上限，超过返回 413
+  rate-limit-per-minute: 60 # 每个来源 IP 每分钟最多请求数，0 = 不限
+  max-amount-per-request: 9 # 单次 amount 上限（1..64）
+  gifts:                    # 礼物目录，网站只能投递这里的 id
+    daily-bonus:
+      display: "&a每日礼包"
+      notification: "&a你收到一份礼包 &7（%gift%）"   # 可选，%gift% 自动替换成 display
+      items:
+        - material: DIAMOND
+          amount: 3
+        - material: COOKED_BEEF
+          amount: 16
+          name: "&f干粮"       # 可选，支持 & 颜色码
+    welcome:
+      display: "&b新手礼包"
+      items:
+        - material: IRON_PICKAXE
+          amount: 1
+```
+
+- 重启或 `/yizhan reload` 后生效；启动日志会打印 `API 监听 http://127.0.0.1:8791（礼物目录 N 个）`，**不会**打印密钥。
+- 物品条目只支持 `material` / `amount` / `name` 三个字段；`amount` 会被夹到 1..64，超出按材质最大堆叠自动拆成多个 `ItemStack`。
+
+### 隧道
+
+```bash
+ssh -N -p 22 -L 8791:127.0.0.1:8791 shawn@192.168.3.239
+```
+
+之后网站访问 `http://127.0.0.1:8791`。和已有的 `azad_white_api` 一样，不额外开放端口、不配反向代理，隧道的 SSH 账号就是访问控制。
+
+### 鉴权
+
+每个请求都要带密钥，两种头都支持（同时带时以 `Authorization` 为准）：
+
+```bash
+curl -H "Authorization: Bearer $YIZHAN_API_KEY" http://127.0.0.1:8791/api/health
+curl -H "X-API-Key: $YIZHAN_API_KEY"            http://127.0.0.1:8791/api/health
+```
+
+缺失或错误统一返回 `401 {"ok":false,"error":"unauthorized"}`（比较用常量时间，避免时序侧信道）。
+
+### 端点
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/health` | 健康检查 |
+| GET | `/api/gifts` | 礼物目录（网站用来渲染按钮） |
+| POST | `/api/gift` | 投递礼物 |
+| GET | `/api/order/{order_id}` | 查订单结果 |
+
+**`GET /api/health`**
+
+```json
+{"ok":true,"version":"1.0.0","server":"survival-1","time":1765000000}
+```
+
+**`GET /api/gifts`**（`display` / `name` 已去掉颜色码，纯文本）
+
+```json
+{"ok":true,"gifts":[{"id":"daily-bonus","display":"每日礼包",
+  "items":[{"material":"DIAMOND","amount":3},{"material":"COOKED_BEEF","amount":16,"name":"干粮"}]}]}
+```
+
+**`POST /api/gift`**
+
+```json
+{"player":"Steve","gift":"daily-bonus","amount":1,"order_id":"order-2026-001"}
+```
+
+- `player`：玩家名字（1-16 位字母数字下划线）或 36 位 UUID；回应里都会回填 `name`/`uuid`（UUID 查不到名字时 `name` 回显 UUID 字符串）。
+- `gift`：`api.gifts` 里登记的 id。
+- `amount`：1..`max-amount-per-request`（默认 9），作用于礼物的每个条目。
+- `order_id`：可选，**幂等键**，`[A-Za-z0-9._:-]` 1-64 位；不传则服务端生成 `auto-<uuid>`。
+
+成功（`200`）：
+
+```json
+{"ok":true,"player":{"name":"Steve","uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5"},
+ "gift":"daily-bonus","amount":1,"slots_used":2,"mailbox_used":12,
+ "order_id":"order-2026-001","overflowed":false,"status":"done"}
+```
+
+错误（统一 `{"ok":false,"error":"..."}`）：
+
+| HTTP | `error` | 场景 |
+|---|---|---|
+| 400 | `invalid_request` | 缺字段 / 类型错 / `amount` 越界 / `order_id` 字符非法 |
+| 401 | `unauthorized` | 密钥缺失或错误 |
+| 404 | `unknown_gift` | 礼物 id 不在目录里 |
+| 404 | `unknown_player` | 玩家解析不到 |
+| 404 | `not_found` | 路径不存在 / `unknown_order`（查订单） |
+| 405 | `method_not_allowed` | 方法不对（带 `Allow` 头） |
+| 409 | `duplicate_order` | `order_id` 重复，响应里带第一次的结果 |
+| 413 | `body_too_large` | 请求体超过 `max-body-bytes` |
+| 429 | `rate_limited` | 超过每 IP 每分钟限额 |
+| 500 | `delivery_failed` / `gift_invalid` | 写库失败 / 礼物条目配置了无效材质 |
+| 507 | `mailbox_full` | 邮箱放不下，**直接拒绝、不丢东西**；响应含 `slots_used` / `mailbox_used` / `mailbox_size` |
+
+**`GET /api/order/{order_id}`**
+
+```json
+{"ok":true,"status":"done","player":{"name":"Steve","uuid":"..."},"gift":"daily-bonus",
+ "amount":1,"slots_used":2,"order_id":"order-2026-001","created_at":1765000000123}
+```
+
+`status`：`pending`（正在投递）/ `done` / `done_overflow` / `failed`。
+
+### 幂等语义
+
+先插 `yz_api_orders` 再发货，`order_id` 是主键：
+
+- 重复请求命中主键冲突 → 不重复发货，返回 **409 `duplicate_order`**，响应里带第一次的 `player` / `gift` / `amount` / `slots_used` / `status`，网站可直接认定「这单已经处理过」。
+- 网站超时重试时，建议先 `GET /api/order/{order_id}` 看状态，再决定是否重发。
+- 投递写库失败会把该行标成 `status='failed'`，此时用**同一个 order_id 重试会被 409 挡住**，换一个新 `order_id` 重新发起即可。
+
+### 溢出（邮箱满）
+
+投递前会算这次要占多少格（`slots_used`），超出邮箱剩余容量就直接 `507`，不会出现「收了一半」。但邮箱容量是 45 格、真正写库时是加锁事务，极端并发下仍可能瞬间溢出到 `yz_mailbox_overflow`（待领取队列）：这种情况**不报错**，正常返回 `200`，但：
+
+- 响应里 `"overflowed": true`
+- 订单 `status` 记为 `done_overflow`
+
+网站可以据此提示玩家「东西太多，进待领取队列了，清理邮箱后自动补入」。查询订单时看 `status` 即可区分。
+
+### 审计与限流
+
+- 每次成功投递都在 `yz_api_orders` 留一行：`order_id` / `player_uuid` / `player_name` / `gift_id` / `amount` / `slots_used` / `status` / `created_at`（epoch 毫秒）。
+- 限流按**来源 IP** 做 60 秒滑动窗口（隧道场景下都是 `127.0.0.1`，等于全局共享 `rate-limit-per-minute` 配额），超限 `429`。需要放宽就调 `rate-limit-per-minute`，设为 `0` 关闭限流。
+
 ## 数据表
 
 插件启动时自动创建（表名带 `table-prefix`）：
@@ -327,6 +471,7 @@ allowed-items:
 | `yz_player_mailbox_blocks` | 各玩家在各子服的邮箱方块绑定位置（玩家自绑与管理员代绑都写这里） |
 | `yz_mailbox_blocks` | 各子服的**公共邮箱方块**坐标（每服一条，主键 `server_id`） |
 | `yz_mail_contacts` | 玩家通讯录：`owner_uuid` + `contact_uuid` + `server_id` 唯一，记录右键加过的人 |
+| `yz_api_orders` | HTTP API 礼物投递订单：`order_id` 主键做幂等，记录玩家、礼物、数量、占用格数、状态与时间 |
 
 物品以 `ItemStack#serializeAsBytes()` 序列化后存 `LONGBLOB`。
 

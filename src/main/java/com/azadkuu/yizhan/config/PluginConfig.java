@@ -1,5 +1,6 @@
 package com.azadkuu.yizhan.config;
 
+import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
 
 import java.util.ArrayList;
@@ -86,6 +87,16 @@ public class PluginConfig {
     private String currencyKey;
     private String currencyValue;
     private String currencyName;
+
+    // HTTP API（礼物投递）
+    private boolean apiEnabled;
+    private String apiHost;
+    private int apiPort;
+    private String apiKey;
+    private int apiMaxBodyBytes;
+    private int apiRateLimitPerMinute;
+    private int apiMaxAmountPerRequest;
+    private final List<ApiGift> apiGifts = new ArrayList<>();
 
     private final Set<String> blockedNamespaces = new HashSet<>();
     private final Set<String> blockedKeys = new HashSet<>();
@@ -246,6 +257,59 @@ public class PluginConfig {
             }
             dailyRewardItems.add(new DailyRewardItem(String.valueOf(rawMaterial).trim(), Math.max(1, amount)));
         }
+        this.apiEnabled = cfg.getBoolean("api.enabled", false);
+        this.apiHost = cfg.getString("api.host", "127.0.0.1");
+        int configuredPort = cfg.getInt("api.port", 8791);
+        this.apiPort = configuredPort < 1 || configuredPort > 65535 ? 8791 : configuredPort;
+        this.apiKey = cfg.getString("api.api-key", "");
+        this.apiMaxBodyBytes = Math.max(1024, cfg.getInt("api.max-body-bytes", 8192));
+        this.apiRateLimitPerMinute = Math.max(0, cfg.getInt("api.rate-limit-per-minute", 60));
+        this.apiMaxAmountPerRequest = Math.max(1, Math.min(64, cfg.getInt("api.max-amount-per-request", 9)));
+        apiGifts.clear();
+        ConfigurationSection giftSection = cfg.getConfigurationSection("api.gifts");
+        if (giftSection != null) {
+            for (String giftId : giftSection.getKeys(false)) {
+                ConfigurationSection giftCfg = giftSection.getConfigurationSection(giftId);
+                if (giftCfg == null) {
+                    continue;
+                }
+                List<ApiGiftItem> giftItems = new ArrayList<>();
+                for (Map<?, ?> entry : giftCfg.getMapList("items")) {
+                    if (entry == null) {
+                        continue;
+                    }
+                    Object rawMaterial = entry.get("material");
+                    if (rawMaterial == null) {
+                        continue;
+                    }
+                    String material = String.valueOf(rawMaterial).trim();
+                    if (material.isEmpty()) {
+                        continue;
+                    }
+                    int itemAmount = 1;
+                    Object rawAmount = entry.get("amount");
+                    if (rawAmount instanceof Number number) {
+                        itemAmount = number.intValue();
+                    } else if (rawAmount != null) {
+                        try {
+                            itemAmount = Integer.parseInt(String.valueOf(rawAmount).trim());
+                        } catch (NumberFormatException ignored) {
+                            itemAmount = 1;
+                        }
+                    }
+                    itemAmount = Math.max(1, Math.min(64, itemAmount));
+                    Object rawName = entry.get("name");
+                    String name = rawName == null ? null : String.valueOf(rawName);
+                    giftItems.add(new ApiGiftItem(material, itemAmount, name));
+                }
+                if (giftItems.isEmpty()) {
+                    continue;
+                }
+                apiGifts.add(new ApiGift(giftId, giftCfg.getString("display", giftId),
+                        giftCfg.getString("notification", ""), List.copyOf(giftItems)));
+            }
+        }
+
         String currency = cfg.getString("ship-fee.currency-key", "currency");
         this.currencyKey = currency == null || currency.isBlank()
                 ? "currency" : currency.trim().toLowerCase(Locale.ROOT);
@@ -504,7 +568,58 @@ public class PluginConfig {
         return out;
     }
 
+    public boolean isApiEnabled() {
+        return apiEnabled;
+    }
+
+    public String getApiHost() {
+        return apiHost;
+    }
+
+    public int getApiPort() {
+        return apiPort;
+    }
+
+    public String getApiKey() {
+        return apiKey;
+    }
+
+    public int getApiMaxBodyBytes() {
+        return apiMaxBodyBytes;
+    }
+
+    public int getApiRateLimitPerMinute() {
+        return apiRateLimitPerMinute;
+    }
+
+    public int getApiMaxAmountPerRequest() {
+        return apiMaxAmountPerRequest;
+    }
+
+    public List<ApiGift> getApiGifts() {
+        return apiGifts;
+    }
+
+    /** 按 id 查礼物目录；站点只能投递这里登记过的礼物。 */
+    public ApiGift findApiGift(String id) {
+        if (id == null || id.isEmpty()) {
+            return null;
+        }
+        for (ApiGift gift : apiGifts) {
+            if (gift.id().equals(id)) {
+                return gift;
+            }
+        }
+        return null;
+    }
+
     public record AllowedItem(String key, String value) {
+    }
+
+    public record ApiGift(String id, String display, String notification, List<ApiGiftItem> items) {
+    }
+
+    public record ApiGiftItem(String material, int amount, String name) {
     }
 
     public record DailyRewardItem(String material, int amount) {

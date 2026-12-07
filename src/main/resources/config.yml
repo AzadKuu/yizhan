@@ -109,3 +109,31 @@ ship-fee:
 shipment:
   # 目标驿站满时一直重试投递；超过该小时数仍投不进，包裹物品暂存到丢弃仓库（管理员用 /yz discarded 领取）
   discard-after-hours: 24
+
+api:
+  # 礼物投递 HTTP API（给网站用，经 SSH 隧道访问）。默认关闭，只在需要收礼物的那一台子服上打开。
+  enabled: false
+  host: 127.0.0.1                 # 只监听回环地址；外部访问请走 ssh -L 隧道
+  port: 8791
+  api-key: ""                     # 必填。留空会拒绝启动并打警告（生成：openssl rand -hex 32）
+  max-body-bytes: 8192            # 请求体上限，超过返回 413 body_too_large
+  rate-limit-per-minute: 60       # 每个来源 IP 每分钟最多请求数，0 = 不限
+  max-amount-per-request: 9       # 单次请求 amount 上限（会被夹到 1..64）
+  # 礼物目录：网站只能投递这里登记过的 id；物品完全由服务端定义，
+  # 不接受网站传物品/NBT/组件（防注入）。name 可选，支持 & 颜色码。
+  gifts:
+    daily-bonus:
+      display: "&a每日礼包"
+      notification: "&a你收到一份礼包 &7（%gift%）"
+      items:
+        - material: DIAMOND
+          amount: 3
+        - material: COOKED_BEEF
+          amount: 16
+          name: "&f干粮"
+    welcome:
+      display: "&b新手礼包"
+      notification: "&b有人给你塞了一份新手礼包 &7（%gift%）"
+      items:
+        - material: IRON_PICKAXE
+          amount: 1

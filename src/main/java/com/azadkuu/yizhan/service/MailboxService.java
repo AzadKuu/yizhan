@@ -44,34 +44,52 @@ public class MailboxService {
      */
     public void deliver(UUID target, List<ItemStack> items, String notification,
                         java.util.function.Consumer<List<ItemStack>> onFailure) {
-        // 投递前净化：只保留白名单 open_url，剥掉 run_command 之类可执行点击
-        List<ItemStack> safe = new ArrayList<>(items.size());
-        for (ItemStack item : items) {
-            safe.add(plugin.getLinkGuard().sanitize(item));
-        }
+        List<ItemStack> safe = sanitize(items);
         Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
             try {
-                int stashed = storage.depositToMailbox(target, safe, config.getMailboxSize());
-                if (stashed > 0) {
-                    plugin.getLogger().warning("邮箱已满，" + stashed + " 组物品暂存待领取: " + target);
-                }
-                String message = notification;
-                if (stashed > 0) {
-                    String suffix = "&e邮箱已满，" + stashed + " 件邮件已暂存，清理邮箱后点「重新领取」";
-                    message = (message == null || message.isBlank()) ? suffix : message + " " + suffix;
-                }
-                if (message != null && !message.isBlank()) {
-                    storage.pushNotification(target, message);
-                }
+                deliverSanitized(target, safe, notification);
             } catch (RuntimeException ex) {
                 plugin.getLogger().warning("投递邮箱失败: " + ex.getMessage());
                 if (onFailure != null) {
                     Bukkit.getScheduler().runTask(plugin, () -> onFailure.accept(safe));
                 }
-                return;
             }
-            notifyOnline(target);
         });
+    }
+
+    /**
+     * 同步投递（调用线程直接写库），返回溢出到 yz_mailbox_overflow 的组数（0 = 全部进邮箱）。
+     * HTTP API 要在响应里区分 done / done_overflow，所以需要这个同步入口；
+     * 净化、满箱提示、上线通知与 deliver() 完全一致。
+     */
+    public int deliverNow(UUID target, List<ItemStack> items, String notification) {
+        return deliverSanitized(target, sanitize(items), notification);
+    }
+
+    /** 投递前净化：只保留白名单 open_url，剥掉 run_command 之类可执行点击。 */
+    private List<ItemStack> sanitize(List<ItemStack> items) {
+        List<ItemStack> safe = new ArrayList<>(items.size());
+        for (ItemStack item : items) {
+            safe.add(plugin.getLinkGuard().sanitize(item));
+        }
+        return safe;
+    }
+
+    private int deliverSanitized(UUID target, List<ItemStack> safe, String notification) {
+        int stashed = storage.depositToMailbox(target, safe, config.getMailboxSize());
+        if (stashed > 0) {
+            plugin.getLogger().warning("邮箱已满，" + stashed + " 组物品暂存待领取: " + target);
+        }
+        String message = notification;
+        if (stashed > 0) {
+            String suffix = "&e邮箱已满，" + stashed + " 件邮件已暂存，清理邮箱后点「重新领取」";
+            message = (message == null || message.isBlank()) ? suffix : message + " " + suffix;
+        }
+        if (message != null && !message.isBlank()) {
+            storage.pushNotification(target, message);
+        }
+        notifyOnline(target);
+        return stashed;
     }
 
     /** 投递一封链接邮件（只存链接，不占邮箱物品格）。 */

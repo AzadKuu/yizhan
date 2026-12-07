@@ -1,6 +1,7 @@
 package com.azadkuu.yizhan.storage;
 
 import com.azadkuu.yizhan.config.PluginConfig;
+import com.azadkuu.yizhan.model.ApiOrder;
 import com.azadkuu.yizhan.model.DeliveryResult;
 import com.azadkuu.yizhan.model.LinkMail;
 import com.azadkuu.yizhan.model.MailContact;
@@ -20,6 +21,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.SQLIntegrityConstraintViolationException;
 import java.sql.Statement;
 import java.sql.Types;
 import java.time.Instant;
@@ -179,6 +181,18 @@ public class MysqlStorage implements Storage {
                         + "created_at BIGINT NOT NULL,"
                         + "PRIMARY KEY (id),"
                         + "KEY idx_yz_overflow (player_uuid, id)"
+                        + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+
+                "CREATE TABLE IF NOT EXISTS " + prefix + "api_orders ("
+                        + "order_id VARCHAR(64) NOT NULL PRIMARY KEY,"
+                        + "player_uuid CHAR(36) NOT NULL,"
+                        + "player_name VARCHAR(32) NOT NULL,"
+                        + "gift_id VARCHAR(64) NOT NULL,"
+                        + "amount INT NOT NULL,"
+                        + "slots_used INT NOT NULL,"
+                        + "status VARCHAR(16) NOT NULL,"
+                        + "created_at BIGINT NOT NULL,"
+                        + "KEY idx_api_orders_player (player_uuid)"
                         + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
 
                 "CREATE TABLE IF NOT EXISTS " + prefix + "discarded_items ("
@@ -1382,6 +1396,67 @@ public class MysqlStorage implements Storage {
                 ps.addBatch();
             }
             ps.executeBatch();
+        }
+    }
+
+    @Override
+    public boolean insertApiOrder(ApiOrder order) {
+        String sql = "INSERT INTO " + prefix + "api_orders (order_id, player_uuid, player_name, gift_id,"
+                + " amount, slots_used, status, created_at) VALUES (?,?,?,?,?,?,?,?)";
+        try (Connection c = conn(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, order.orderId());
+            ps.setString(2, order.playerUuid().toString());
+            ps.setString(3, order.playerName());
+            ps.setString(4, order.giftId());
+            ps.setInt(5, order.amount());
+            ps.setInt(6, order.slotsUsed());
+            ps.setString(7, order.status());
+            ps.setLong(8, order.createdAt());
+            ps.executeUpdate();
+            return true;
+        } catch (SQLIntegrityConstraintViolationException duplicate) {
+            return false;
+        } catch (SQLException ex) {
+            if (ex.getErrorCode() == 1062) {
+                return false;
+            }
+            throw new StorageException("insertApiOrder failed", ex);
+        }
+    }
+
+    @Override
+    public ApiOrder getApiOrder(String orderId) {
+        String sql = "SELECT order_id, player_uuid, player_name, gift_id, amount, slots_used, status,"
+                + " created_at FROM " + prefix + "api_orders WHERE order_id=?";
+        try (Connection c = conn(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, orderId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                UUID uuid;
+                try {
+                    uuid = UUID.fromString(rs.getString(2));
+                } catch (IllegalArgumentException ex) {
+                    return null;
+                }
+                return new ApiOrder(rs.getString(1), uuid, rs.getString(3), rs.getString(4),
+                        rs.getInt(5), rs.getInt(6), rs.getString(7), rs.getLong(8));
+            }
+        } catch (SQLException ex) {
+            throw new StorageException("getApiOrder failed", ex);
+        }
+    }
+
+    @Override
+    public void updateApiOrderStatus(String orderId, String status) {
+        String sql = "UPDATE " + prefix + "api_orders SET status=? WHERE order_id=?";
+        try (Connection c = conn(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, status);
+            ps.setString(2, orderId);
+            ps.executeUpdate();
+        } catch (SQLException ex) {
+            throw new StorageException("updateApiOrderStatus failed", ex);
         }
     }
 

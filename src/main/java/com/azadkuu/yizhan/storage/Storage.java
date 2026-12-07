@@ -1,5 +1,6 @@
 package com.azadkuu.yizhan.storage;
 
+import com.azadkuu.yizhan.model.ApiOrder;
 import com.azadkuu.yizhan.model.DeliveryResult;
 import com.azadkuu.yizhan.model.LinkMail;
 import com.azadkuu.yizhan.model.MailContact;
@@ -107,6 +108,15 @@ public interface Storage extends AutoCloseable {
     Map<Integer, ItemStack> loadDailyRewardItems();
 
     void saveDailyRewardItems(Map<Integer, ItemStack> items);
+
+    // ---- HTTP API 订单（yz_api_orders）：先插单再发货，order_id 是外部幂等键 ----
+
+    /** 插入订单；order_id 已存在（主键冲突）时返回 false，绝不覆盖原记录。 */
+    boolean insertApiOrder(ApiOrder order);
+
+    ApiOrder getApiOrder(String orderId);
+
+    void updateApiOrderStatus(String orderId, String status);
 
     MailboxBlock getPlayerMailboxBlock(UUID player, String serverId);
 
