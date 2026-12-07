@@ -21,6 +21,10 @@ import java.util.regex.Pattern;
 
 public class ItemFilter {
 
+    /** 从 ItemMeta 字符串里抠 minecraft:item_model（26.3 的自定义外观走这个组件，不是 custom_data）。 */
+    private static final Pattern ITEM_MODEL = Pattern.compile(
+            "\"minecraft:item_model\"\\s*:\\s*\"([^\"]+)\"|\\bitem_model\\s*[=:]\\s*\"?([A-Za-z0-9_.:/\\-]+)\"?");
+
     private static final Pattern DATA_ENTRY = Pattern.compile(
             "\"?([A-Za-z0-9_.\\-]+(?::[A-Za-z0-9_./\\-]+)?)\"?\\s*:\\s*(?:\"([^\"]*)\"|(-?[0-9]+(?:\\.[0-9]+)?[bBsSlLfFdD]?|true|false))");
 
@@ -144,7 +148,12 @@ public class ItemFilter {
             return null;
         }
         PersistentDataContainer pdc = meta.getPersistentDataContainer();
+        String itemModel = itemModel(meta);
         for (PluginConfig.AllowedItem allowed : config.getAllowedItems()) {
+            if (matchesItemModelKey(allowed.key()) && itemModel != null
+                    && matchesWildcard(itemModel, allowed.value())) {
+                return allowed;
+            }
             for (NamespacedKey key : pdc.getKeys()) {
                 if (key.toString().equalsIgnoreCase(allowed.key())) {
                     String value = pdc.get(key, PersistentDataType.STRING);
@@ -161,6 +170,39 @@ public class ItemFilter {
             }
         }
         return null;
+    }
+
+    private boolean matchesItemModelKey(String key) {
+        return "minecraft:item_model".equalsIgnoreCase(key) || "item_model".equalsIgnoreCase(key);
+    }
+
+    /** 支持前缀/通配：value 里出现 * 时按 glob 匹配，否则做前缀匹配（kaleidoscope 覆盖 kaleidoscope_road 等）。 */
+    static boolean matchesWildcard(String value, String pattern) {
+        if (value == null || pattern == null || pattern.isEmpty()) {
+            return false;
+        }
+        if (pattern.indexOf('*') < 0) {
+            return value.equals(pattern) || value.startsWith(pattern);
+        }
+        StringBuilder regex = new StringBuilder();
+        for (String part : pattern.split("\\*", -1)) {
+            if (regex.length() > 0) {
+                regex.append(".*");
+            }
+            regex.append(Pattern.quote(part));
+        }
+        return value.matches(regex.toString());
+    }
+
+    String itemModel(ItemMeta meta) {
+        if (meta == null) {
+            return null;
+        }
+        Matcher matcher = ITEM_MODEL.matcher(meta.getAsString());
+        if (!matcher.find()) {
+            return null;
+        }
+        return matcher.group(1) != null ? matcher.group(1) : matcher.group(2);
     }
 
     @SuppressWarnings("deprecation")

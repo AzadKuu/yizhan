@@ -289,6 +289,14 @@ item-filter:
       value: "coin"         # 但只放行这一个
 ```
 
+**按外观放行（26.3 的数据包物品）**：很多数据包物品（例如森罗物语 `kaleidoscope:*`）没有 PDC、也没有 `custom_data`，只有 `minecraft:item_model`。这类物品用 `key: "minecraft:item_model"` 放行，`value` 支持 `*` 通配或前缀匹配：
+
+```yaml
+allowed-items:
+  - key: "minecraft:item_model"
+    value: "kaleidoscope*"   # 覆盖 kaleidoscope / kaleidoscope_road / kaleidoscope_cookery
+```
+
 拦截发生的时机有两处，双重校验：
 
 1. 物品放入发货区的瞬间
