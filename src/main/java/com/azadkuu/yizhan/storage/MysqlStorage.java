@@ -186,7 +186,7 @@ public class MysqlStorage implements Storage {
                 "CREATE TABLE IF NOT EXISTS " + prefix + "api_orders ("
                         + "order_id VARCHAR(64) NOT NULL PRIMARY KEY,"
                         + "player_uuid CHAR(36) NOT NULL,"
-                        + "player_name VARCHAR(32) NOT NULL,"
+                        + "player_name VARCHAR(64) NOT NULL,"
                         + "gift_id VARCHAR(64) NOT NULL,"
                         + "amount INT NOT NULL,"
                         + "slots_used INT NOT NULL,"
@@ -264,6 +264,33 @@ public class MysqlStorage implements Storage {
             }
             ensureColumn(c, prefix + "routes", "fee", "fee INT NOT NULL DEFAULT 0");
             ensureColumn(c, prefix + "shipments", "full_since", "full_since BIGINT NULL");
+            // 早期版本 player_name 是 VARCHAR(32)，UUID 字符串（36 位）会被截断，放宽到 64
+            ensureColumnLength(c, prefix + "api_orders", "player_name",
+                    "player_name VARCHAR(64) NOT NULL", 64);
+        }
+    }
+
+    /** 列宽幂等迁移：只有当前列宽小于目标值、或类型不是字符串时才 ALTER，重复启动不会报错。 */
+    private void ensureColumnLength(Connection c, String table, String column, String ddl, int minLength)
+            throws SQLException {
+        String check = "SELECT CHARACTER_MAXIMUM_LENGTH FROM information_schema.COLUMNS "
+                + "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND COLUMN_NAME=?";
+        try (PreparedStatement ps = c.prepareStatement(check)) {
+            ps.setString(1, table);
+            ps.setString(2, column);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    // 表或列不存在（全新安装时理论上不会），交给建表语句负责
+                    return;
+                }
+                long current = rs.getLong(1);
+                if (!rs.wasNull() && current >= minLength) {
+                    return;
+                }
+            }
+        }
+        try (Statement st = c.createStatement()) {
+            st.executeUpdate("ALTER TABLE " + table + " MODIFY " + ddl);
         }
     }
 

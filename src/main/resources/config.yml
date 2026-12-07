@@ -121,10 +121,10 @@ api:
   max-amount-per-request: 9       # 单次请求 amount 上限（会被夹到 1..64）
   # 礼物目录：网站只能投递这里登记过的 id；物品完全由服务端定义，
   # 不接受网站传物品/NBT/组件（防注入）。name 可选，支持 & 颜色码。
+  # 投递只安静入库（不额外推通知，避免网站批量调用时给玩家刷屏）。
   gifts:
     daily-bonus:
       display: "&a每日礼包"
-      notification: "&a你收到一份礼包 &7（%gift%）"
       items:
         - material: DIAMOND
           amount: 3
@@ -133,7 +133,6 @@ api:
           name: "&f干粮"
     welcome:
       display: "&b新手礼包"
-      notification: "&b有人给你塞了一份新手礼包 &7（%gift%）"
       items:
         - material: IRON_PICKAXE
           amount: 1

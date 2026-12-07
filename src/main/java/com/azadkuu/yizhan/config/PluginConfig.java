@@ -306,7 +306,7 @@ public class PluginConfig {
                     continue;
                 }
                 apiGifts.add(new ApiGift(giftId, giftCfg.getString("display", giftId),
-                        giftCfg.getString("notification", ""), List.copyOf(giftItems)));
+                        List.copyOf(giftItems)));
             }
         }
 
@@ -616,7 +616,7 @@ public class PluginConfig {
     public record AllowedItem(String key, String value) {
     }
 
-    public record ApiGift(String id, String display, String notification, List<ApiGiftItem> items) {
+    public record ApiGift(String id, String display, List<ApiGiftItem> items) {
     }
 
     public record ApiGiftItem(String material, int amount, String name) {

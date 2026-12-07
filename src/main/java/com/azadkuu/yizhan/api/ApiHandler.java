@@ -47,7 +47,7 @@ public class ApiHandler implements HttpHandler {
     private static final Pattern ORDER_ID_PATTERN = Pattern.compile("^[A-Za-z0-9._:-]{1,64}$");
     private static final String API_PREFIX = "/api";
     private static final String ORDER_PREFIX = API_PREFIX + "/order/";
-    private static final int MAX_PLAYER_NAME_COLUMN = 32;
+    private static final int MAX_PLAYER_NAME_COLUMN = 64;
 
     private final YizhanPlugin plugin;
     private final PluginConfig config;
@@ -82,7 +82,7 @@ public class ApiHandler implements HttpHandler {
             send(exchange, err.status, err.payload);
         } catch (RuntimeException | Error ex) {
             // HTTP 边界必须兜住一切：任何异常/链接错误都转成 JSON 500，绝不把栈丢给调用方
-            plugin.getLogger().log(Level.WARNING, "API 请求处理失败 " + method + " " + path, ex);
+            logWarning("API 请求处理失败 " + method + " " + path, ex);
             try {
                 send(exchange, 500, errorBody("internal_error"));
             } catch (IOException ignored) {
@@ -91,6 +91,16 @@ public class ApiHandler implements HttpHandler {
         } finally {
             exchange.close();
         }
+    }
+
+    /** 日志只在拿到插件实例时走 Bukkit；插件已卸载/测试环境退到 stderr，绝不让日志本身抛异常。 */
+    private void logWarning(String message, Throwable error) {
+        if (plugin != null && plugin.getLogger() != null) {
+            plugin.getLogger().log(Level.WARNING, message, error);
+            return;
+        }
+        System.err.println("[Yizhan API] " + message);
+        error.printStackTrace(System.err);
     }
 
     // ---------------------------------------------------------------- 路由
@@ -222,7 +232,7 @@ public class ApiHandler implements HttpHandler {
 
         int stashed;
         try {
-            stashed = mailboxService.deliverNow(target.uuid(), items, notificationFor(gift));
+            stashed = mailboxService.deliverNow(target.uuid(), items);
         } catch (RuntimeException ex) {
             plugin.getLogger().log(Level.WARNING, "API 投递失败 order=" + finalOrderId, ex);
             try {
@@ -287,15 +297,6 @@ public class ApiHandler implements HttpHandler {
             }
         }
         return slots;
-    }
-
-    private String notificationFor(PluginConfig.ApiGift gift) {
-        String notification = gift.notification();
-        if (notification == null || notification.isBlank()) {
-            return null;
-        }
-        String display = gift.display() == null ? gift.id() : gift.display();
-        return notification.replace("%gift%", display);
     }
 
     private PlayerRef resolvePlayer(String raw) throws HttpError {

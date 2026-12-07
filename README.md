@@ -326,7 +326,6 @@ api:
   gifts:                    # 礼物目录，网站只能投递这里的 id
     daily-bonus:
       display: "&a每日礼包"
-      notification: "&a你收到一份礼包 &7（%gift%）"   # 可选，%gift% 自动替换成 display
       items:
         - material: DIAMOND
           amount: 3
@@ -342,6 +341,8 @@ api:
 
 - 重启或 `/yizhan reload` 后生效；启动日志会打印 `API 监听 http://127.0.0.1:8791（礼物目录 N 个）`，**不会**打印密钥。
 - 物品条目只支持 `material` / `amount` / `name` 三个字段；`amount` 会被夹到 1..64，超出按材质最大堆叠自动拆成多个 `ItemStack`。
+- 只支持 `material` / `amount` / `name`，**没有** lore / PDC / custom_data / 附魔之类的高级字段——需要复杂物品请用 `/yizhan item add` 登记模板，别往 API 目录里塞。
+- 投递是「安静入库」：只把物品写进玩家邮箱（离线玩家同样收得到，邮箱按 UUID 存），不额外推送聊天通知，避免网站批量调用时给玩家刷屏。
 
 ### 隧道
 
@@ -449,6 +450,19 @@ curl -H "X-API-Key: $YIZHAN_API_KEY"            http://127.0.0.1:8791/api/health
 
 - 每次成功投递都在 `yz_api_orders` 留一行：`order_id` / `player_uuid` / `player_name` / `gift_id` / `amount` / `slots_used` / `status` / `created_at`（epoch 毫秒）。
 - 限流按**来源 IP** 做 60 秒滑动窗口（隧道场景下都是 `127.0.0.1`，等于全局共享 `rate-limit-per-minute` 配额），超限 `429`。需要放宽就调 `rate-limit-per-minute`，设为 `0` 关闭限流。
+
+### 本地冒烟（不启动服务端）
+
+`tools/api-smoke/` 里有一份不依赖 Bukkit / MySQL 的冒烟测试：它用 `com.sun.net.httpserver` 真起一个监听 `127.0.0.1` 的假服务端，用真实 HTTP 请求覆盖配置解析、鉴权、限流、路由、请求体上限和礼物目录 JSON（玩家解析与真实投递要 Bukkit，不在覆盖范围内）。
+
+```bash
+# git-bash / Linux / macOS 均可；需要 JDK 21 和 python（用来拼 classpath）
+export JAVA_HOME="/c/Program Files/Zulu/zulu-21"
+export YZ_API_KEY="$(openssl rand -hex 16)"   # 可选：不设则每次随机生成，绝不写死到文件
+bash tools/api-smoke/run.sh
+```
+
+默认只打 `127.0.0.1:18791`（限流用例用 `18792`），不动任何线上服务、不读线上配置，可以放心在开发机上跑。
 
 ## 数据表
 

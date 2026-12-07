@@ -59,11 +59,11 @@ public class MailboxService {
 
     /**
      * 同步投递（调用线程直接写库），返回溢出到 yz_mailbox_overflow 的组数（0 = 全部进邮箱）。
-     * HTTP API 要在响应里区分 done / done_overflow，所以需要这个同步入口；
-     * 净化、满箱提示、上线通知与 deliver() 完全一致。
+     * 只做「净化 + 落库 + 返回溢出组数」，不推通知、不发上线提醒——那些是异步 deliver() 的职责，
+     * HTTP API 一次调用只应安静地把东西放进邮箱，避免给玩家刷屏。
      */
-    public int deliverNow(UUID target, List<ItemStack> items, String notification) {
-        return deliverSanitized(target, sanitize(items), notification);
+    public int deliverNow(UUID target, List<ItemStack> items) {
+        return storage.depositToMailbox(target, sanitize(items), config.getMailboxSize());
     }
 
     /** 投递前净化：只保留白名单 open_url，剥掉 run_command 之类可执行点击。 */
