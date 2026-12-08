@@ -54,8 +54,14 @@ public class ApiServer {
                 plugin.getMailboxService()));
         created.start();
         this.server = created;
+        int giftCount = 0;
+        try {
+            giftCount = plugin.getStorage().listGifts().size();
+        } catch (RuntimeException ex) {
+            plugin.getLogger().warning("读取礼物目录失败（不影响 API 启动）: " + ex.getMessage());
+        }
         plugin.getLogger().info("API 监听 http://" + host + ":" + port
-                + "（礼物目录 " + config.getApiGifts().size() + " 个）");
+                + "（礼物目录 " + giftCount + " 个）");
     }
 
     public void stop() {

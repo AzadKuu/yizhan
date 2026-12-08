@@ -114,6 +114,10 @@ export JAVA_HOME=/path/to/jdk-21 && mvn -B -DskipTests package
 | `/yizhan item add <代号>` | 手持物品登记为可按代号发放的模板（需 `yizhan.admin`） |
 | `/yizhan item list` | 列出已登记的物品模板代号 |
 | `/yizhan item remove <代号>` | 删除某个物品模板 |
+| `/yizhan gift set <id> [显示名...]` | 把主手物品设为礼物（字节快照存数据库，覆盖同名礼物）（需 `yizhan.admin`） |
+| `/yizhan gift add <id>` | 把主手物品追加到已有礼物（单礼物上限 27 件） |
+| `/yizhan gift <list\|info\|remove>` | 查看 / 删除礼物目录 |
+| `/yizhan gift give <玩家> <id> [份数]` | 手动发放礼物（走邮箱） |
 | `/yizhan discarded` | 打开丢弃物品仓库 GUI，取出投递超时被暂存的物品（需 `yizhan.admin`） |
 | `/yizhan debugitem` | 诊断主手物品：打印 PDC / `custom_data` 键值对、CustomModelData 与拦截判定（需 `yizhan.admin`） |
 | `/yizhan reload` | 重载配置文件 |
@@ -308,7 +312,7 @@ allowed-items:
 
 ## HTTP API（礼物投递）
 
-给外部网站用：网站只能传「礼物 id + 数量」，物品完全由插件的 `config.yml` 决定（**不接受**任意物品 / NBT / 组件，从根上杜绝注入）。投递目标是玩家**邮箱**，玩家离线也能收到，上线后在邮箱里领取。
+给外部网站用：网站只能传「礼物 id + 数量」，物品由管理员在游戏里用 `/yz gift set` 定义，以 `ItemStack` 原始字节存数据库（**不接受**网站传任何物品 / NBT / 组件，从根上杜绝注入）。API 发出去的物品与设置时**逐字节一致**（自定义名、lore、附魔、PDC、custom_model_data、容器内容全都在）。投递目标是玩家**邮箱**，玩家离线也能收到，上线后在邮箱里领取。
 
 默认**关闭**，且只在需要收礼物的那台子服上打开一份（多台同时开会出现「同一订单在两台各发一次」）。接口只监听 `127.0.0.1`，外部访问必须走 SSH 隧道。
 
@@ -323,26 +327,41 @@ api:
   max-body-bytes: 8192      # 请求体上限，超过返回 413
   rate-limit-per-minute: 60 # 每个来源 IP 每分钟最多请求数，0 = 不限
   max-amount-per-request: 9 # 单次 amount 上限（1..64）
-  gifts:                    # 礼物目录，网站只能投递这里的 id
-    daily-bonus:
-      display: "&a每日礼包"
-      items:
-        - material: DIAMOND
-          amount: 3
-        - material: COOKED_BEEF
-          amount: 16
-          name: "&f干粮"       # 可选，支持 & 颜色码
-    welcome:
-      display: "&b新手礼包"
-      items:
-        - material: IRON_PICKAXE
-          amount: 1
+# 礼物目录不在这里配置：管理员在游戏内 /yz gift set <id> 定义，存数据库（见下）
 ```
 
 - 重启或 `/yizhan reload` 后生效；启动日志会打印 `API 监听 http://127.0.0.1:8791（礼物目录 N 个）`，**不会**打印密钥。
-- 物品条目只支持 `material` / `amount` / `name` 三个字段；`amount` 会被夹到 1..64，超出按材质最大堆叠自动拆成多个 `ItemStack`。
-- 只支持 `material` / `amount` / `name`，**没有** lore / PDC / custom_data / 附魔之类的高级字段——需要复杂物品请用 `/yizhan item add` 登记模板，别往 API 目录里塞。
+- 礼物目录由管理员在游戏内定义（`/yz gift set`），物品以 `ItemStack#serializeAsBytes()` 的原始字节存进数据库，投递时原样反序列化、**不做任何 re-encode / 清洗**，所以和设置时**逐字节一致**（自定义名、lore、附魔、PDC、custom_model_data、容器内容全都在）。
+- 网站只能传礼物 id，**不能**传材质 / NBT / 组件，从根上杜绝注入。
 - 投递是「安静入库」：只把物品写进玩家邮箱（离线玩家同样收得到，邮箱按 UUID 存），不额外推送聊天通知，避免网站批量调用时给玩家刷屏。
+
+### 礼物定义（游戏内）
+
+礼物目录存在数据库里（`yz_gifts` / `yz_gift_items`），由管理员用主手物品定义；API 只是把这份快照原样发出去。
+
+| 命令 | 说明 |
+|---|---|
+| `/yz gift set <id> [显示名...]` | 把主手物品设为礼物（覆盖同名礼物，件数重置为 1）；显示名支持中文和 `&` 颜色码 |
+| `/yz gift add <id>` | 把主手物品追加到已有礼物（单个礼物上限 27 件） |
+| `/yz gift list` | 列出 id / 显示名 / 件数 / 首件材质 |
+| `/yz gift info <id>` | 查看每件的材质、数量和自定义名 |
+| `/yz gift remove <id>` | 删除礼物及其全部物品快照 |
+| `/yz gift give <玩家> <id> [份数]` | 管理员手动发放（走邮箱），用于自检 |
+
+- 礼物 id：1-32 位小写字母、数字、下划线或短横线。
+- 主手必须是物品；`set` / `add` 存的是**字节快照**，之后改配置、升级插件都不影响已存的礼物，需要变更就重新 `set`。
+- 验收「完全一致」：
+
+```bash
+# 1) 设一件带自定义名 + 附魔 + PDC 的钻石剑
+/yz gift set test1 &b测试剑
+/yz gift give <自己> test1
+
+# 2) 从邮箱取出后，逐字节对比
+data get entity @s SelectedItem
+```
+
+  取出物品的 SNBT 应与设置时一致；数据库里 `yz_gift_items.item_data` 的首字节应为 `1F 8B`（gzip 魔数）。
 
 ### 隧道
 
@@ -381,9 +400,11 @@ curl -H "X-API-Key: $YIZHAN_API_KEY"            http://127.0.0.1:8791/api/health
 **`GET /api/gifts`**（`display` / `name` 已去掉颜色码，纯文本）
 
 ```json
-{"ok":true,"gifts":[{"id":"daily-bonus","display":"每日礼包",
-  "items":[{"material":"DIAMOND","amount":3},{"material":"COOKED_BEEF","amount":16,"name":"干粮"}]}]}
+{"ok":true,"gifts":[{"id":"daily-bonus","display":"每日礼包","item_count":2,
+  "items":[{"material":"DIAMOND","count":3},{"material":"COOKED_BEEF","count":16,"name":"干粮"}]}]}
 ```
+
+`items` 只暴露材质、数量与自定义名（纯文本），不返回字节 / PDC；`count` 是**单件**的数量，`item_count` 是礼物件数。
 
 **`POST /api/gift`**
 
@@ -392,8 +413,8 @@ curl -H "X-API-Key: $YIZHAN_API_KEY"            http://127.0.0.1:8791/api/health
 ```
 
 - `player`：玩家名字（1-16 位字母数字下划线）或 36 位 UUID；回应里都会回填 `name`/`uuid`（UUID 查不到名字时 `name` 回显 UUID 字符串）。
-- `gift`：`api.gifts` 里登记的 id。
-- `amount`：1..`max-amount-per-request`（默认 9），作用于礼物的每个条目。
+- `gift`：数据库里由 `/yz gift set` 定义过的 id。
+- `amount`：1..`max-amount-per-request`（默认 9），表示「整份礼物发几份」：每份都包含礼物的全部件数，逐件独立占一个邮箱槽位（可堆叠物品也不合并）。
 - `order_id`：可选，**幂等键**，`[A-Za-z0-9._:-]` 1-64 位；不传则服务端生成 `auto-<uuid>`。
 
 成功（`200`）：
@@ -417,7 +438,7 @@ curl -H "X-API-Key: $YIZHAN_API_KEY"            http://127.0.0.1:8791/api/health
 | 409 | `duplicate_order` | `order_id` 重复，响应里带第一次的结果 |
 | 413 | `body_too_large` | 请求体超过 `max-body-bytes` |
 | 429 | `rate_limited` | 超过每 IP 每分钟限额 |
-| 500 | `delivery_failed` / `gift_invalid` | 写库失败 / 礼物条目配置了无效材质 |
+| 500 | `delivery_failed` / `gift_invalid` | 写库失败 / 礼物没有可用的物品快照 |
 | 507 | `mailbox_full` | 邮箱放不下，**直接拒绝、不丢东西**；响应含 `slots_used` / `mailbox_used` / `mailbox_size` |
 
 **`GET /api/order/{order_id}`**
@@ -485,6 +506,8 @@ bash tools/api-smoke/run.sh
 | `yz_player_mailbox_blocks` | 各玩家在各子服的邮箱方块绑定位置（玩家自绑与管理员代绑都写这里） |
 | `yz_mailbox_blocks` | 各子服的**公共邮箱方块**坐标（每服一条，主键 `server_id`） |
 | `yz_mail_contacts` | 玩家通讯录：`owner_uuid` + `contact_uuid` + `server_id` 唯一，记录右键加过的人 |
+| `yz_gifts` | 礼物目录元数据：`gift_id` 主键、显示名、定义所在服务器、创建/更新时间 |
+| `yz_gift_items` | 礼物物品快照：`gift_id` + `seq` 主键，`item_data` 为 `ItemStack` 原始字节（gzip） |
 | `yz_api_orders` | HTTP API 礼物投递订单：`order_id` 主键做幂等，记录玩家、礼物、数量、占用格数、状态与时间 |
 
 物品以 `ItemStack#serializeAsBytes()` 序列化后存 `LONGBLOB`。

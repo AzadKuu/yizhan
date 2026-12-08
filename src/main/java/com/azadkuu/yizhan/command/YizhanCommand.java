@@ -3,6 +3,7 @@ package com.azadkuu.yizhan.command;
 import com.azadkuu.yizhan.YizhanPlugin;
 import com.azadkuu.yizhan.config.PluginConfig;
 import com.azadkuu.yizhan.gui.GuiManager;
+import com.azadkuu.yizhan.model.Gift;
 import com.azadkuu.yizhan.model.MailboxBlock;
 import com.azadkuu.yizhan.model.Route;
 import com.azadkuu.yizhan.model.Shipment;
@@ -12,6 +13,8 @@ import com.azadkuu.yizhan.service.ItemFilter;
 import com.azadkuu.yizhan.service.MailboxService;
 import com.azadkuu.yizhan.service.TransportService;
 import com.azadkuu.yizhan.storage.Storage;
+import com.azadkuu.yizhan.util.GiftRules;
+import com.azadkuu.yizhan.util.ItemSerializer;
 import com.azadkuu.yizhan.util.Msg;
 import com.azadkuu.yizhan.util.VideoCardTitles;
 import com.azadkuu.yizhan.util.VideoCards;
@@ -43,7 +46,7 @@ public class YizhanCommand implements CommandExecutor, TabCompleter {
 
     private static final List<String> SUB_COMMANDS = Arrays.asList(
             "bind", "unbind", "setname", "route", "fee", "buffer", "open", "list", "info", "mail", "mailbox", "dailyreward",
-            "video",
+            "gift", "video",
             "reload", "debugitem", "debugpdc", "help");
 
     private final YizhanPlugin plugin;
@@ -86,6 +89,7 @@ public class YizhanCommand implements CommandExecutor, TabCompleter {
             case "video" -> video(sender, args);
             case "dailyreward" -> dailyReward(sender, args);
             case "item" -> item(sender, args);
+            case "gift" -> gift(sender, args);
             case "discarded" -> discarded(sender);
             case "debugitem" -> debugItem(sender);
             case "debugpdc" -> debugPdc(sender);
@@ -1202,6 +1206,265 @@ public class YizhanCommand implements CommandExecutor, TabCompleter {
         }
     }
 
+
+    // ------------------------------------------------------------ 礼物目录（/yz gift）
+
+    private void gift(CommandSender sender, String[] args) {
+        if (!sender.hasPermission("yizhan.admin")) {
+            Msg.send(sender, config.getPrefix(), config.getNoPermissionMessage());
+            return;
+        }
+        if (args.length < 2) {
+            Msg.send(sender, config.getPrefix(),
+                    "&7用法: &f/yz gift set <id> [显示名...] &7把主手物品设为礼物（覆盖旧的）");
+            Msg.send(sender, config.getPrefix(), "&7用法: &f/yz gift add <id> &7把主手物品追加到该礼物");
+            Msg.send(sender, config.getPrefix(),
+                    "&7用法: &f/yz gift list &7| &f/yz gift info <id> &7| &f/yz gift remove <id>");
+            Msg.send(sender, config.getPrefix(),
+                    "&7用法: &f/yz gift give <玩家> <id> [份数] &7手动发放（走邮箱）");
+            return;
+        }
+        switch (args[1].toLowerCase(Locale.ROOT)) {
+            case "set" -> giftSet(sender, args);
+            case "add" -> giftAdd(sender, args);
+            case "list" -> giftList(sender);
+            case "info" -> giftInfo(sender, args);
+            case "remove" -> giftRemove(sender, args);
+            case "give" -> giftGive(sender, args);
+            default -> Msg.send(sender, config.getPrefix(),
+                    "&7用法: &f/yz gift <set|add|list|info|remove|give>");
+        }
+    }
+
+    private void giftSet(CommandSender sender, String[] args) {
+        if (!(sender instanceof Player player)) {
+            Msg.send(sender, config.getPrefix(), config.getPlayerOnlyMessage());
+            return;
+        }
+        if (args.length < 3) {
+            Msg.send(sender, config.getPrefix(), "&7用法: &f/yz gift set <id> [显示名...]");
+            return;
+        }
+        String giftId = args[2].toLowerCase(Locale.ROOT);
+        ItemStack item = player.getInventory().getItemInMainHand();
+        String error = GiftRules.checkItem(item.getType(), giftId, 0);
+        if (error != null) {
+            Msg.send(sender, config.getPrefix(), "&c" + error);
+            return;
+        }
+        String display = args.length > 3
+                ? String.join(" ", Arrays.copyOfRange(args, 3, args.length))
+                : giftId;
+        if (display.length() > 128) {
+            display = display.substring(0, 128);
+        }
+        boolean existed = storage.getGift(giftId) != null;
+        storage.saveGift(giftId, display, config.getServerId(), List.of(item.clone()));
+        Msg.send(sender, config.getPrefix(), "&a已" + (existed ? "覆盖" : "创建") + "礼物 &f" + giftId
+                + " &7（1 件，物品已按原始字节存为快照）");
+    }
+
+    private void giftAdd(CommandSender sender, String[] args) {
+        if (!(sender instanceof Player player)) {
+            Msg.send(sender, config.getPrefix(), config.getPlayerOnlyMessage());
+            return;
+        }
+        if (args.length < 3) {
+            Msg.send(sender, config.getPrefix(), "&7用法: &f/yz gift add <id>");
+            return;
+        }
+        String giftId = args[2].toLowerCase(Locale.ROOT);
+        if (!GiftRules.isValidId(giftId)) {
+            Msg.send(sender, config.getPrefix(), "&c礼物 id 只能是 1-32 位小写字母、数字、下划线或短横线");
+            return;
+        }
+        Gift gift = storage.getGift(giftId);
+        if (gift == null) {
+            Msg.send(sender, config.getPrefix(), "&7不存在礼物 &f" + giftId + "&7，先用 &f/yz gift set &7创建");
+            return;
+        }
+        ItemStack item = player.getInventory().getItemInMainHand();
+        String error = GiftRules.checkItem(item.getType(), giftId, gift.itemCount());
+        if (error != null) {
+            Msg.send(sender, config.getPrefix(), "&c" + error);
+            return;
+        }
+        if (!storage.addGiftItem(giftId, item.clone())) {
+            Msg.send(sender, config.getPrefix(), "&c追加失败：礼物可能刚被删除或已达件数上限");
+            return;
+        }
+        Msg.send(sender, config.getPrefix(), "&a已追加到礼物 &f" + giftId + " &7（现在 "
+                + (gift.itemCount() + 1) + " 件）");
+    }
+
+    private void giftList(CommandSender sender) {
+        List<Gift> gifts = storage.listGifts();
+        if (gifts.isEmpty()) {
+            Msg.send(sender, config.getPrefix(), "&7礼物目录为空，先拿好物品执行 &f/yz gift set <id>");
+            return;
+        }
+        Msg.send(sender, config.getPrefix(), "&6礼物目录 (&f" + gifts.size() + "&6):");
+        for (Gift gift : gifts) {
+            Msg.send(sender, config.getPrefix(), "  &8- &f" + gift.id()
+                    + " &7" + Msg.color(gift.display())
+                    + " &8| &7" + gift.itemCount() + " 件 &8| &7首件 "
+                    + firstGiftMaterial(gift.id()));
+        }
+    }
+
+    private void giftInfo(CommandSender sender, String[] args) {
+        if (args.length < 3) {
+            Msg.send(sender, config.getPrefix(), "&7用法: &f/yz gift info <id>");
+            return;
+        }
+        String giftId = args[2].toLowerCase(Locale.ROOT);
+        Gift gift = storage.getGift(giftId);
+        if (gift == null) {
+            Msg.send(sender, config.getPrefix(), "&7不存在礼物 &f" + giftId);
+            return;
+        }
+        Msg.send(sender, config.getPrefix(), "&6礼物 &f" + gift.id() + " &7显示名: "
+                + Msg.color(gift.display()) + " &7共 &f" + gift.itemCount() + " &7件");
+        int seq = 0;
+        for (byte[] data : storage.loadGiftItemData(giftId)) {
+            ItemStack stack;
+            try {
+                stack = ItemSerializer.deserialize(data);
+            } catch (RuntimeException ex) {
+                stack = null;
+            }
+            if (stack == null || stack.getType().isAir()) {
+                Msg.send(sender, config.getPrefix(), "  &8#" + seq + " &c无法解析的物品快照");
+                seq++;
+                continue;
+            }
+            ItemMeta meta = stack.getItemMeta();
+            String name = meta != null && meta.hasDisplayName()
+                    ? PlainTextComponentSerializer.plainText().serialize(meta.displayName())
+                    : null;
+            Msg.send(sender, config.getPrefix(), "  &8#" + seq + " &f"
+                    + stack.getType().name().toLowerCase(Locale.ROOT) + " &7x" + stack.getAmount()
+                    + (name == null ? " &8(无自定义名)" : " &7「&f" + name + "&7」"));
+            seq++;
+        }
+    }
+
+    private void giftRemove(CommandSender sender, String[] args) {
+        if (args.length < 3) {
+            Msg.send(sender, config.getPrefix(), "&7用法: &f/yz gift remove <id>");
+            return;
+        }
+        String giftId = args[2].toLowerCase(Locale.ROOT);
+        if (storage.deleteGift(giftId)) {
+            Msg.send(sender, config.getPrefix(), "&a已删除礼物 &f" + giftId + " &7（含全部物品快照）");
+        } else {
+            Msg.send(sender, config.getPrefix(), "&7不存在礼物 &f" + giftId);
+        }
+    }
+
+    private void giftGive(CommandSender sender, String[] args) {
+        if (args.length < 4) {
+            Msg.send(sender, config.getPrefix(), "&7用法: &f/yz gift give <玩家> <id> [份数]");
+            return;
+        }
+        String targetName = args[2];
+        String giftId = args[3].toLowerCase(Locale.ROOT);
+        int copies = 1;
+        if (args.length > 4) {
+            try {
+                copies = Integer.parseInt(args[4]);
+            } catch (NumberFormatException ex) {
+                Msg.send(sender, config.getPrefix(), "&c份数必须是整数（1-64）");
+                return;
+            }
+        }
+        if (copies < 1 || copies > 64) {
+            Msg.send(sender, config.getPrefix(), "&c份数必须在 1-64 之间");
+            return;
+        }
+        final int finalCopies = copies;
+        OfflinePlayer target = Bukkit.getOfflinePlayer(targetName);
+        UUID targetId = target.getUniqueId();
+        String targetLabel = target.getName() == null ? targetName : target.getName();
+        // 读快照 + 写库都在异步线程做，命令线程不碰 JDBC 大对象
+        Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
+            Gift gift = storage.getGift(giftId);
+            if (gift == null) {
+                tell(sender, "&7不存在礼物 &f" + giftId);
+                return;
+            }
+            List<ItemStack> templates = new ArrayList<>();
+            for (byte[] data : storage.loadGiftItemData(giftId)) {
+                ItemStack stack;
+                try {
+                    stack = ItemSerializer.deserialize(data);
+                } catch (RuntimeException ex) {
+                    stack = null;
+                }
+                if (stack != null && !stack.getType().isAir()) {
+                    templates.add(stack);
+                }
+            }
+            if (templates.isEmpty()) {
+                tell(sender, "&c礼物 &f" + giftId + " &c没有可用的物品快照，无法发放");
+                return;
+            }
+            int slots = templates.size() * finalCopies;
+            int used = storage.loadMailboxItems(targetId).size();
+            if (slots > config.getMailboxSize() - used) {
+                tell(sender, "&c邮箱空间不足：这份礼物需要 &f" + slots + " &c个槽位，剩余 &f"
+                        + (config.getMailboxSize() - used) + " &c个");
+                return;
+            }
+            int stashed;
+            try {
+                stashed = mailboxService.deliverGiftNow(targetId, templates, finalCopies);
+            } catch (RuntimeException ex) {
+                plugin.getLogger().log(java.util.logging.Level.WARNING,
+                        "手动发放礼物失败 " + giftId + " -> " + targetId, ex);
+                tell(sender, "&c发放失败（写库异常），详情见控制台");
+                return;
+            }
+            if (stashed > 0) {
+                tell(sender, "&e已发放 &f" + giftId + " &ex" + finalCopies + " &e给 &f" + targetLabel
+                        + "&e，其中 &f" + stashed + " &e件进了待领取队列（邮箱已满）");
+            } else {
+                tell(sender, "&a已发放礼物 &f" + giftId + " &ex" + finalCopies + " &a给 &f" + targetLabel
+                        + "&a，已进邮箱");
+            }
+        });
+    }
+
+    /** 异步线程里回消息：切回主线程再发。 */
+    private void tell(CommandSender sender, String message) {
+        Bukkit.getScheduler().runTask(plugin, () -> Msg.send(sender, config.getPrefix(), message));
+    }
+
+    private String firstGiftMaterial(String giftId) {
+        List<byte[]> data = storage.loadGiftItemData(giftId);
+        if (data.isEmpty()) {
+            return "-";
+        }
+        try {
+            ItemStack stack = ItemSerializer.deserialize(data.get(0));
+            return stack == null || stack.getType().isAir()
+                    ? "-" : stack.getType().name().toLowerCase(Locale.ROOT);
+        } catch (RuntimeException ex) {
+            return "-";
+        }
+    }
+
+    private List<String> giftIds(String input) {
+        String prefix = input == null ? "" : input.toLowerCase(Locale.ROOT);
+        List<String> out = new ArrayList<>();
+        for (Gift gift : storage.listGifts()) {
+            if (gift.id().startsWith(prefix)) {
+                out.add(gift.id());
+            }
+        }
+        return out;
+    }
+
     private void discarded(CommandSender sender) {
         if (!(sender instanceof Player player)) {
             Msg.send(sender, config.getPrefix(), config.getPlayerOnlyMessage());
@@ -1243,6 +1506,9 @@ public class YizhanCommand implements CommandExecutor, TabCompleter {
         Msg.send(sender, config.getPrefix(), "&f/yz dailyreward <list|remove|clear> &7管理登记的每日奖励");
         Msg.send(sender, config.getPrefix(), "&f/yz item add <代号> &7手持物品登记为模板（自定义物品，需 yizhan.admin）");
         Msg.send(sender, config.getPrefix(), "&f/yz item <list|remove> &7查看/删除物品模板");
+        Msg.send(sender, config.getPrefix(), "&f/yz gift set <id> [显示名...] &7把主手物品设为礼物（存数据库，覆盖旧的）");
+        Msg.send(sender, config.getPrefix(), "&f/yz gift <add|list|info|remove> &7管理礼物目录");
+        Msg.send(sender, config.getPrefix(), "&f/yz gift give <玩家> <id> [份数] &7手动发放礼物（走邮箱）");
         Msg.send(sender, config.getPrefix(), "&f/yz discarded &7打开丢弃物品仓库（管理员领取）");
         Msg.send(sender, config.getPrefix(), "&f/yz debugitem &7诊断主手物品（PDC 键、SNBT 与拦截判定）");
         Msg.send(sender, config.getPrefix(), "&f/yz debugpdc &7用 Bukkit API 给主手物品写测试 PDC 键");
@@ -1335,6 +1601,9 @@ public class YizhanCommand implements CommandExecutor, TabCompleter {
             if (sub.equals("dailyreward")) {
                 return filtered(Arrays.asList("add", "list", "remove", "clear"), args[1]);
             }
+            if (sub.equals("gift")) {
+                return filtered(Arrays.asList("set", "add", "list", "info", "remove", "give"), args[1]);
+            }
             if (sub.equals("video")) {
                 return onlineNames(args[1]);
             }
@@ -1364,6 +1633,15 @@ public class YizhanCommand implements CommandExecutor, TabCompleter {
             if (sub.equals("dailyreward") && args[1].equalsIgnoreCase("remove")) {
                 return filtered(Arrays.asList("0", "1", "2", "3", "4", "5"), args[2]);
             }
+            if (sub.equals("gift")) {
+                if (args[1].equalsIgnoreCase("give")) {
+                    return onlineNames(args[2]);
+                }
+                if (args[1].equalsIgnoreCase("add") || args[1].equalsIgnoreCase("info")
+                        || args[1].equalsIgnoreCase("remove")) {
+                    return giftIds(args[2]);
+                }
+            }
         }
         if (args.length == 4) {
             if (sub.equals("route") && !args[1].equalsIgnoreCase("remove")) {
@@ -1381,6 +1659,9 @@ public class YizhanCommand implements CommandExecutor, TabCompleter {
             if (sub.equals("mail")) {
                 return materialNames(args[3]);
             }
+            if (sub.equals("gift") && args[1].equalsIgnoreCase("give")) {
+                return giftIds(args[3]);
+            }
         }
         if (args.length == 5) {
             if (sub.equals("route")) {
@@ -1388,6 +1669,9 @@ public class YizhanCommand implements CommandExecutor, TabCompleter {
             }
             if (sub.equals("mail") && args[1].equalsIgnoreCase("give")) {
                 return filtered(Arrays.asList("1", "8", "16", "32", "64"), args[4]);
+            }
+            if (sub.equals("gift") && args[1].equalsIgnoreCase("give")) {
+                return filtered(Arrays.asList("1", "2", "3", "5", "10"), args[4]);
             }
         }
         return new ArrayList<>();

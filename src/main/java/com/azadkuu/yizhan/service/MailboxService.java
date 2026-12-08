@@ -58,12 +58,25 @@ public class MailboxService {
     }
 
     /**
-     * 同步投递（调用线程直接写库），返回溢出到 yz_mailbox_overflow 的组数（0 = 全部进邮箱）。
-     * 只做「净化 + 落库 + 返回溢出组数」，不推通知、不发上线提醒——那些是异步 deliver() 的职责，
-     * HTTP API 一次调用只应安静地把东西放进邮箱，避免给玩家刷屏。
+     * 礼物投递（同步，调用线程直接写库）：每件模板物品原样复制 {@code copies} 份后落邮箱，
+     * 返回溢出到 yz_mailbox_overflow 的组数（0 = 全部进邮箱）。
+     *
+     * <p>刻意<b>不做</b> {@link #sanitize(List)}：礼物是管理员在游戏里设置的物品快照，
+     * 必须与设置时逐字节一致。也不推通知、不发上线提醒——HTTP API 一次调用只应安静入库，
+     * 避免网站批量调用时给玩家刷屏。</p>
      */
-    public int deliverNow(UUID target, List<ItemStack> items) {
-        return storage.depositToMailbox(target, sanitize(items), config.getMailboxSize());
+    public int deliverGiftNow(UUID target, List<ItemStack> templates, int copies) {
+        int safeCopies = Math.max(1, copies);
+        List<ItemStack> items = new ArrayList<>(templates.size() * safeCopies);
+        for (int copy = 0; copy < safeCopies; copy++) {
+            for (ItemStack template : templates) {
+                if (template != null && !template.getType().isAir()) {
+                    // 整份复制：不合并、不改 count，保持与设置时一致
+                    items.add(template.clone());
+                }
+            }
+        }
+        return storage.depositToMailbox(target, items, config.getMailboxSize());
     }
 
     /** 投递前净化：只保留白名单 open_url，剥掉 run_command 之类可执行点击。 */

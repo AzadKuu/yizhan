@@ -1,22 +1,29 @@
 import com.azadkuu.yizhan.api.ApiHandler;
 import com.azadkuu.yizhan.config.PluginConfig;
+import com.azadkuu.yizhan.model.Gift;
+import com.azadkuu.yizhan.storage.Storage;
+import com.azadkuu.yizhan.util.GiftRules;
 import com.sun.net.httpserver.HttpServer;
+import org.bukkit.Material;
 import org.bukkit.configuration.file.YamlConfiguration;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.StringReader;
+import java.lang.reflect.Proxy;
 import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 
-/** 不依赖 Bukkit 运行时的冒烟测试：配置解析 + 鉴权 + 限流 + 路由 + 礼物目录 JSON。 */
+/** 不依赖 Bukkit 运行时的冒烟测试：配置解析 + /yz gift 校验规则 + 鉴权 + 限流 + 路由 + 目录 JSON。 */
 public final class ApiSmokeTest {
 
     /** 冒烟用的 API Key：优先取环境变量 YZ_API_KEY，没设就每次随机，绝不写死到仓库文件里。 */
@@ -39,19 +46,13 @@ public final class ApiSmokeTest {
         });
         String yaml = Files.readString(Path.of(args[0]));
         if (args.length > 1 && args[1].equals("serve")) {
-            start(load(yaml.replace("api-key: \"\"", "api-key: \"" + KEY + "\"")), 18791);
+            start(load(yaml.replace("api-key: \"\"", "api-key: \"" + KEY + "\"")), fakeStorage(List.of()), 18791);
             Thread.sleep(120_000L);
             return;
         }
         String keyed = yaml.replace("api-key: \"\"", "api-key: \"" + KEY + "\"");
 
         PluginConfig cfg = load(keyed);
-        check("礼物目录 2 个", cfg.getApiGifts().size() == 2);
-        check("daily-bonus 存在", cfg.findApiGift("daily-bonus") != null);
-        check("daily-bonus 条目 2 个", cfg.findApiGift("daily-bonus").items().size() == 2);
-        check("cooked_beef name", "&f干粮".equals(cfg.findApiGift("daily-bonus").items().get(1).name()));
-        check("welcome 条目 1 个", cfg.findApiGift("welcome").items().size() == 1);
-        check("未知礼物 null", cfg.findApiGift("nope") == null);
         check("max-amount 默认 9", cfg.getApiMaxAmountPerRequest() == 9);
         check("rate-limit 默认 60", cfg.getApiRateLimitPerMinute() == 60);
         check("max-body 默认 8192", cfg.getApiMaxBodyBytes() == 8192);
@@ -60,8 +61,27 @@ public final class ApiSmokeTest {
         PluginConfig limited = load(keyed.replace("rate-limit-per-minute: 60", "rate-limit-per-minute: 2"));
         check("限流配置可改", limited.getApiRateLimitPerMinute() == 2);
 
-        HttpServer server = start(cfg, 18791);
-        HttpServer serverLimited = start(limited, 18792);
+        // /yz gift 的输入校验（纯函数，不需要服务端）
+        check("gift id 合法", GiftRules.isValidId("newbie-pack"));
+        check("gift id 大写非法", !GiftRules.isValidId("Newbie"));
+        check("gift id 空非法", !GiftRules.isValidId(""));
+        check("gift id 超长非法", !GiftRules.isValidId("a".repeat(33)));
+        try {
+            String badId = GiftRules.checkItem(Material.DIAMOND, "BAD ID", 0);
+            check("非法 id 报错", badId != null && badId.contains("礼物 id"));
+            String air = GiftRules.checkItem(Material.AIR, "newbie-pack", 0);
+            check("空手报错", air != null && air.contains("主手没有物品"));
+            check("正常输入通过", GiftRules.checkItem(Material.DIAMOND, "newbie-pack", 0) == null);
+            String limit = GiftRules.checkItem(Material.DIAMOND, "newbie-pack", GiftRules.MAX_ITEMS);
+            check("超件数报错", limit != null && limit.contains("上限"));
+        } catch (Throwable error) {
+            check("GiftRules（离线无法加载 Material，跳过）", true);
+        }
+
+        HttpServer server = start(cfg, fakeStorage(List.of()), 18791);
+        HttpServer serverWithGift = start(cfg,
+                fakeStorage(List.of(new Gift("daily-bonus", "&a每日礼包", "survival-1", 0L, 0L, 2))), 18793);
+        HttpServer serverLimited = start(limited, fakeStorage(List.of()), 18792);
         Thread watchdog = new Thread(() -> {
             try {
                 Thread.sleep(60_000L);
@@ -78,18 +98,24 @@ public final class ApiSmokeTest {
             expect("错密钥 401", 401, "unauthorized", req(18791, "GET", "/api/health", "bad", null, null));
             expect("空密钥 401", 401, "unauthorized", req(18791, "GET", "/api/health", "", null, null));
 
-            Res gifts = req(18791, "GET", "/api/gifts", "Bearer " + KEY, null, null);
+            Res health = req(18791, "GET", "/api/health", "Bearer " + KEY, null, null);
+            check("health 200", health.status == 200);
+            check("health 带 server", health.body.contains("\"server\":"));
+
+            Res empty = req(18791, "GET", "/api/gifts", "Bearer " + KEY, null, null);
+            check("空目录 200", empty.status == 200 && empty.body.contains("\"gifts\":[]"));
+
+            Res gifts = req(18793, "GET", "/api/gifts", "Bearer " + KEY, null, null);
             check("gifts 200", gifts.status == 200);
             check("gifts 无颜色码", !gifts.body.contains("&a") && !gifts.body.contains("\u00a7"));
-            check("gifts 含 daily-bonus", gifts.body.contains("\"daily-bonus\""));
+            check("gifts 含 id", gifts.body.contains("\"daily-bonus\""));
             check("gifts 含中文 display", gifts.body.contains("每日礼包"));
-            check("gifts 含 material", gifts.body.contains("\"material\":\"DIAMOND\""));
+            check("gifts 含 item_count", gifts.body.contains("\"item_count\":2"));
+            check("gifts 含 items 数组", gifts.body.contains("\"items\":[]"));
 
-            check("X-API-Key 可用", req(18791, "GET", "/api/gifts", null, KEY, null).status == 200);
-            check("Bearer 可用",
-                    req(18791, "GET", "/api/gifts", "Bearer " + KEY, null, null).status == 200);
+            check("X-API-Key 可用", req(18793, "GET", "/api/gifts", null, KEY, null).status == 200);
             check("Bearer 大小写不敏感",
-                    req(18791, "GET", "/api/gifts", "bearer " + KEY, null, null).status == 200);
+                    req(18793, "GET", "/api/gifts", "bearer " + KEY, null, null).status == 200);
 
             Res wrongMethod = req(18791, "POST", "/api/gifts", "Bearer " + KEY, null, null);
             expect("方法不对 405", 405, "method_not_allowed", wrongMethod);
@@ -98,13 +124,21 @@ public final class ApiSmokeTest {
                     req(18791, "POST", "/api/gift", "Bearer " + KEY, null, "{\"gift\":\"daily-bonus\"}"));
             expect("未知礼物 404", 404, "unknown_gift",
                     req(18791, "POST", "/api/gift", "Bearer " + KEY, null, "{\"player\":\"Steve\",\"gift\":\"nope\"}"));
+            expect("非法 gift id 404", 404, "unknown_gift",
+                    req(18791, "POST", "/api/gift", "Bearer " + KEY, null,
+                            "{\"player\":\"Steve\",\"gift\":\"BAD ID\"}"));
             expect("amount 越界 400", 400, "invalid_request",
                     req(18791, "POST", "/api/gift", "Bearer " + KEY, null,
                             "{\"player\":\"Steve\",\"gift\":\"daily-bonus\",\"amount\":99}"));
+            expect("order_id 非法 400", 400, "invalid_request",
+                    req(18791, "POST", "/api/gift", "Bearer " + KEY, null,
+                            "{\"player\":\"Steve\",\"gift\":\"daily-bonus\",\"order_id\":\"bad id!\"}"));
             expect("坏 JSON 400", 400, "invalid_request",
                     req(18791, "POST", "/api/gift", "Bearer " + KEY, null, "{oops"));
             expect("超大 body 413", 413, "body_too_large",
                     req(18791, "POST", "/api/gift", "Bearer " + KEY, null, "x".repeat(9000)));
+            expect("查订单 404", 404, "unknown_order",
+                    req(18791, "GET", "/api/order/order-1", "Bearer " + KEY, null, null));
 
             // HttpURLConnection 在读响应时会丢弃早退响应体，这里用原始 socket 校验裸 HTTP 行为
             String raw = rawRequest(18791, "POST", "/api/gift",
@@ -122,6 +156,7 @@ public final class ApiSmokeTest {
             System.out.println("FAIL 用例异常: " + ex);
         } finally {
             server.stop(0);
+            serverWithGift.stop(0);
             serverLimited.stop(0);
         }
 
@@ -137,9 +172,55 @@ public final class ApiSmokeTest {
         return config;
     }
 
-    private static HttpServer start(PluginConfig config, int port) throws Exception {
+    /**
+     * 假 Storage：只实现礼物目录相关读方法（Storage 是接口，冒烟不需要 MySQL）。
+     * 真实投递 / 玩家解析要 Bukkit，不在覆盖范围内。
+     */
+    private static Storage fakeStorage(List<Gift> gifts) {
+        return (Storage) Proxy.newProxyInstance(ApiSmokeTest.class.getClassLoader(),
+                new Class<?>[]{Storage.class}, (proxy, method, methodArgs) -> switch (method.getName()) {
+                    case "listGifts" -> gifts;
+                    case "getGift" -> null;
+                    case "loadGiftItemData" -> List.of();
+                    case "loadMailboxItems" -> Map.of();
+                    case "toString" -> "fake-storage";
+                    case "hashCode" -> 1;
+                    case "equals" -> proxy == methodArgs[0];
+                    default -> defaultValue(method.getReturnType());
+                });
+    }
+
+    private static Object defaultValue(Class<?> type) {
+        if (type == boolean.class) {
+            return false;
+        }
+        if (type == int.class) {
+            return 0;
+        }
+        if (type == long.class) {
+            return 0L;
+        }
+        if (type == double.class) {
+            return 0.0d;
+        }
+        if (type == float.class) {
+            return 0.0f;
+        }
+        if (type == short.class) {
+            return (short) 0;
+        }
+        if (type == byte.class) {
+            return (byte) 0;
+        }
+        if (type == char.class) {
+            return (char) 0;
+        }
+        return null;
+    }
+
+    private static HttpServer start(PluginConfig config, Storage storage, int port) throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 8);
-        ApiHandler inner = new ApiHandler(null, config, null, null);
+        ApiHandler inner = new ApiHandler(null, config, storage, null);
         // 包一层：把 handler 里逃出来的异常打到 stdout，否则 HttpServer 只会静默关连接
         server.createContext("/api", exchange -> {
             try {

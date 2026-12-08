@@ -2,6 +2,7 @@ package com.azadkuu.yizhan.storage;
 
 import com.azadkuu.yizhan.model.ApiOrder;
 import com.azadkuu.yizhan.model.DeliveryResult;
+import com.azadkuu.yizhan.model.Gift;
 import com.azadkuu.yizhan.model.LinkMail;
 import com.azadkuu.yizhan.model.MailContact;
 import com.azadkuu.yizhan.model.MailboxBlock;
@@ -170,4 +171,20 @@ public interface Storage extends AutoCloseable {
     Map<String, ItemStack> listItemTemplates();
 
     boolean deleteItemTemplate(String code);
+
+    /** 建 / 覆盖礼物：写元数据并整体替换物品快照（item_data 存 ItemStack 原始字节）。 */
+    void saveGift(String giftId, String display, String serverId, List<ItemStack> items);
+
+    /** 追加快照；礼物不存在或已达 {@code GiftRules.MAX_ITEMS} 返回 false。 */
+    boolean addGiftItem(String giftId, ItemStack item);
+
+    List<Gift> listGifts();
+
+    Gift getGift(String giftId);
+
+    /** 礼物物品的原始字节，按 seq 升序。 */
+    List<byte[]> loadGiftItemData(String giftId);
+
+    /** 删除礼物及其全部物品快照。 */
+    boolean deleteGift(String giftId);
 }

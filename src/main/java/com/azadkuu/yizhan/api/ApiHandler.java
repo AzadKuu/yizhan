@@ -3,8 +3,10 @@ package com.azadkuu.yizhan.api;
 import com.azadkuu.yizhan.YizhanPlugin;
 import com.azadkuu.yizhan.config.PluginConfig;
 import com.azadkuu.yizhan.model.ApiOrder;
+import com.azadkuu.yizhan.model.Gift;
 import com.azadkuu.yizhan.service.MailboxService;
 import com.azadkuu.yizhan.storage.Storage;
+import com.azadkuu.yizhan.util.ItemSerializer;
 import com.azadkuu.yizhan.util.Msg;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -14,10 +16,11 @@ import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import org.bukkit.Bukkit;
-import org.bukkit.Material;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.inventory.meta.ItemMeta;
 
 import java.io.ByteArrayOutputStream;
@@ -146,25 +149,38 @@ public class ApiHandler implements HttpHandler {
     private void handleHealth(HttpExchange exchange) throws IOException {
         JsonObject body = new JsonObject();
         body.addProperty("ok", true);
-        body.addProperty("version", plugin.getPluginMeta().getVersion());
+        body.addProperty("version", pluginVersion());
         body.addProperty("server", config.getServerId());
         body.addProperty("time", System.currentTimeMillis() / 1000L);
         send(exchange, 200, body);
     }
 
+    /** 插件版本；冒烟环境没有 YizhanPlugin 实例时退回默认版本号。 */
+    private String pluginVersion() {
+        if (plugin != null && plugin.getPluginMeta() != null) {
+            String version = plugin.getPluginMeta().getVersion();
+            if (version != null && !version.isBlank()) {
+                return version;
+            }
+        }
+        return "1.0.0";
+    }
+
     private void handleGifts(HttpExchange exchange) throws IOException {
         JsonArray gifts = new JsonArray();
-        for (PluginConfig.ApiGift gift : config.getApiGifts()) {
+        for (Gift gift : storage.listGifts()) {
             JsonObject g = new JsonObject();
             g.addProperty("id", gift.id());
             g.addProperty("display", plain(gift.display()));
+            g.addProperty("item_count", gift.itemCount());
             JsonArray items = new JsonArray();
-            for (PluginConfig.ApiGiftItem item : gift.items()) {
+            for (ItemStack stack : loadGiftTemplates(gift.id())) {
                 JsonObject io = new JsonObject();
-                io.addProperty("material", item.material());
-                io.addProperty("amount", item.amount());
-                if (item.name() != null && !item.name().isBlank()) {
-                    io.addProperty("name", plain(item.name()));
+                io.addProperty("material", stack.getType().name());
+                io.addProperty("count", stack.getAmount());
+                String name = itemDisplayName(stack);
+                if (name != null && !name.isBlank()) {
+                    io.addProperty("name", name);
                 }
                 items.add(io);
             }
@@ -190,21 +206,21 @@ public class ApiHandler implements HttpHandler {
             throw new HttpError(400, "invalid_request");
         }
 
-        PluginConfig.ApiGift gift = config.findApiGift(giftId);
+        Gift gift = storage.getGift(giftId);
         if (gift == null) {
             throw new HttpError(404, "unknown_gift");
         }
 
         PlayerRef target = resolvePlayer(playerRaw);
 
-        List<ItemStack> items = new ArrayList<>();
-        int slots;
-        try {
-            slots = buildItems(gift, amount, items);
-        } catch (IllegalArgumentException ex) {
-            plugin.getLogger().warning("礼物 " + giftId + " 配置有误: " + ex.getMessage());
+        // 物品快照按原样反序列化：不清洗、不重编码，保证与管理员设置时逐字节一致
+        List<ItemStack> templates = loadGiftTemplates(giftId);
+        if (templates.isEmpty()) {
+            plugin.getLogger().warning("礼物 " + giftId + " 没有可用的物品快照，拒绝投递");
             throw new HttpError(500, "gift_invalid");
         }
+        // 每件独立占一个邮箱槽位；可堆叠物品也不合并
+        int slots = templates.size() * amount;
         if (slots > config.getMailboxSize()) {
             JsonObject extra = new JsonObject();
             extra.addProperty("slots_used", slots);
@@ -232,7 +248,7 @@ public class ApiHandler implements HttpHandler {
 
         int stashed;
         try {
-            stashed = mailboxService.deliverNow(target.uuid(), items);
+            stashed = mailboxService.deliverGiftNow(target.uuid(), templates, amount);
         } catch (RuntimeException ex) {
             plugin.getLogger().log(Level.WARNING, "API 投递失败 order=" + finalOrderId, ex);
             try {
@@ -272,31 +288,32 @@ public class ApiHandler implements HttpHandler {
 
     // ---------------------------------------------------------------- 业务辅助
 
-    private int buildItems(PluginConfig.ApiGift gift, int amount, List<ItemStack> out) {
-        int slots = 0;
-        for (PluginConfig.ApiGiftItem entry : gift.items()) {
-            Material material = Material.matchMaterial(entry.material());
-            if (material == null || material.isAir() || !material.isItem()) {
-                throw new IllegalArgumentException("未知材质 " + entry.material());
+    /** 读礼物的物品快照；坏掉的单件跳过（一条脏数据不该把整个目录接口打挂）。 */
+    private List<ItemStack> loadGiftTemplates(String giftId) {
+        List<ItemStack> out = new ArrayList<>();
+        for (byte[] data : storage.loadGiftItemData(giftId)) {
+            ItemStack stack;
+            try {
+                stack = ItemSerializer.deserialize(data);
+            } catch (RuntimeException ex) {
+                plugin.getLogger().warning("礼物 " + giftId + " 有无法解析的物品快照，已跳过");
+                continue;
             }
-            int stackMax = Math.max(1, material.getMaxStackSize());
-            long total = (long) Math.max(1, entry.amount()) * amount;
-            while (total > 0) {
-                int take = (int) Math.min(stackMax, total);
-                ItemStack stack = new ItemStack(material, take);
-                if (entry.name() != null && !entry.name().isBlank()) {
-                    ItemMeta meta = stack.getItemMeta();
-                    if (meta != null) {
-                        meta.displayName(Msg.component(entry.name()));
-                        stack.setItemMeta(meta);
-                    }
-                }
+            if (stack != null && !stack.getType().isAir()) {
                 out.add(stack);
-                total -= take;
-                slots++;
             }
         }
-        return slots;
+        return out;
+    }
+
+    /** 物品自定义名的纯文本；没有自定义名返回 null。 */
+    private String itemDisplayName(ItemStack stack) {
+        ItemMeta meta = stack.getItemMeta();
+        if (meta == null || !meta.hasDisplayName()) {
+            return null;
+        }
+        Component name = meta.displayName();
+        return name == null ? null : PlainTextComponentSerializer.plainText().serialize(name);
     }
 
     private PlayerRef resolvePlayer(String raw) throws HttpError {

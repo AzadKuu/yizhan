@@ -3,6 +3,7 @@ package com.azadkuu.yizhan.storage;
 import com.azadkuu.yizhan.config.PluginConfig;
 import com.azadkuu.yizhan.model.ApiOrder;
 import com.azadkuu.yizhan.model.DeliveryResult;
+import com.azadkuu.yizhan.model.Gift;
 import com.azadkuu.yizhan.model.LinkMail;
 import com.azadkuu.yizhan.model.MailContact;
 import com.azadkuu.yizhan.model.MailboxBlock;
@@ -12,6 +13,7 @@ import com.azadkuu.yizhan.model.Shipment;
 import com.azadkuu.yizhan.model.ShipmentStatus;
 import com.azadkuu.yizhan.model.Station;
 import com.azadkuu.yizhan.model.StationMode;
+import com.azadkuu.yizhan.util.GiftRules;
 import com.azadkuu.yizhan.util.ItemSerializer;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -256,6 +258,24 @@ public class MysqlStorage implements Storage {
                         + "item_data LONGBLOB NOT NULL,"
                         + "created_at BIGINT NOT NULL,"
                         + "PRIMARY KEY (code)"
+                        + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+
+                // 礼物目录：物品以 ItemStack#serializeAsBytes() 的原始字节存快照，
+                // 保证 API 发出去的物品与管理員设置时逐字节一致（含全部组件 / PDC）。
+                "CREATE TABLE IF NOT EXISTS " + prefix + "gifts ("
+                        + "gift_id VARCHAR(64) NOT NULL,"
+                        + "display VARCHAR(128) NOT NULL,"
+                        + "server_id VARCHAR(64) NOT NULL,"
+                        + "created_at BIGINT NOT NULL,"
+                        + "updated_at BIGINT NOT NULL,"
+                        + "PRIMARY KEY (gift_id)"
+                        + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+
+                "CREATE TABLE IF NOT EXISTS " + prefix + "gift_items ("
+                        + "gift_id VARCHAR(64) NOT NULL,"
+                        + "seq INT NOT NULL,"
+                        + "item_data LONGBLOB NOT NULL,"
+                        + "PRIMARY KEY (gift_id, seq)"
                         + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
         };
         try (Connection c = conn(); Statement st = c.createStatement()) {
@@ -2038,6 +2058,208 @@ public class MysqlStorage implements Storage {
             return ps.executeUpdate() > 0;
         } catch (SQLException ex) {
             throw new StorageException("deleteItemTemplate failed", ex);
+        }
+    }
+    // ------------------------------------------------------------ 礼物目录
+
+    @Override
+    public void saveGift(String giftId, String display, String serverId, List<ItemStack> items) {
+        long now = System.currentTimeMillis();
+        try (Connection c = conn()) {
+            c.setAutoCommit(false);
+            try {
+                try (PreparedStatement ps = c.prepareStatement("INSERT INTO " + prefix
+                        + "gifts (gift_id, display, server_id, created_at, updated_at)"
+                        + " VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE display=VALUES(display),"
+                        + " server_id=VALUES(server_id), updated_at=VALUES(updated_at)")) {
+                    ps.setString(1, giftId);
+                    ps.setString(2, display);
+                    ps.setString(3, serverId);
+                    ps.setLong(4, now);
+                    ps.setLong(5, now);
+                    ps.executeUpdate();
+                }
+                try (PreparedStatement ps = c.prepareStatement(
+                        "DELETE FROM " + prefix + "gift_items WHERE gift_id=?")) {
+                    ps.setString(1, giftId);
+                    ps.executeUpdate();
+                }
+                try (PreparedStatement ps = c.prepareStatement("INSERT INTO " + prefix
+                        + "gift_items (gift_id, seq, item_data) VALUES (?,?,?)")) {
+                    int seq = 0;
+                    for (ItemStack item : items) {
+                        if (item == null || item.getType().isAir()) {
+                            continue;
+                        }
+                        ps.setString(1, giftId);
+                        ps.setInt(2, seq++);
+                        ps.setBytes(3, ItemSerializer.serialize(item));
+                        ps.addBatch();
+                    }
+                    ps.executeBatch();
+                }
+                c.commit();
+            } catch (SQLException ex) {
+                c.rollback();
+                throw ex;
+            } finally {
+                try {
+                    c.setAutoCommit(true);
+                } catch (SQLException ignored) {
+                }
+            }
+        } catch (SQLException ex) {
+            throw new StorageException("saveGift failed", ex);
+        }
+    }
+
+    @Override
+    public boolean addGiftItem(String giftId, ItemStack item) {
+        byte[] data = ItemSerializer.serialize(item);
+        long now = System.currentTimeMillis();
+        try (Connection c = conn()) {
+            c.setAutoCommit(false);
+            try {
+                // 锁住礼物行，保证并发 add 不会写到同一个 seq
+                boolean exists;
+                try (PreparedStatement ps = c.prepareStatement(
+                        "SELECT gift_id FROM " + prefix + "gifts WHERE gift_id=? FOR UPDATE")) {
+                    ps.setString(1, giftId);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        exists = rs.next();
+                    }
+                }
+                if (!exists) {
+                    c.rollback();
+                    return false;
+                }
+                int count;
+                int maxSeq;
+                try (PreparedStatement ps = c.prepareStatement("SELECT COUNT(*), COALESCE(MAX(seq), -1)"
+                        + " FROM " + prefix + "gift_items WHERE gift_id=?")) {
+                    ps.setString(1, giftId);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        rs.next();
+                        count = rs.getInt(1);
+                        maxSeq = rs.getInt(2);
+                    }
+                }
+                if (count >= GiftRules.MAX_ITEMS) {
+                    c.rollback();
+                    return false;
+                }
+                try (PreparedStatement ps = c.prepareStatement("INSERT INTO " + prefix
+                        + "gift_items (gift_id, seq, item_data) VALUES (?,?,?)")) {
+                    ps.setString(1, giftId);
+                    ps.setInt(2, maxSeq + 1);
+                    ps.setBytes(3, data);
+                    ps.executeUpdate();
+                }
+                try (PreparedStatement ps = c.prepareStatement(
+                        "UPDATE " + prefix + "gifts SET updated_at=? WHERE gift_id=?")) {
+                    ps.setLong(1, now);
+                    ps.setString(2, giftId);
+                    ps.executeUpdate();
+                }
+                c.commit();
+                return true;
+            } catch (SQLException ex) {
+                c.rollback();
+                throw ex;
+            } finally {
+                try {
+                    c.setAutoCommit(true);
+                } catch (SQLException ignored) {
+                }
+            }
+        } catch (SQLException ex) {
+            throw new StorageException("addGiftItem failed", ex);
+        }
+    }
+
+    @Override
+    public List<Gift> listGifts() {
+        List<Gift> out = new ArrayList<>();
+        String sql = "SELECT g.gift_id, g.display, g.server_id, g.created_at, g.updated_at,"
+                + " (SELECT COUNT(*) FROM " + prefix + "gift_items i WHERE i.gift_id=g.gift_id)"
+                + " FROM " + prefix + "gifts g ORDER BY g.gift_id ASC";
+        try (Connection c = conn(); PreparedStatement ps = c.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                out.add(mapGift(rs));
+            }
+        } catch (SQLException ex) {
+            throw new StorageException("listGifts failed", ex);
+        }
+        return out;
+    }
+
+    @Override
+    public Gift getGift(String giftId) {
+        String sql = "SELECT g.gift_id, g.display, g.server_id, g.created_at, g.updated_at,"
+                + " (SELECT COUNT(*) FROM " + prefix + "gift_items i WHERE i.gift_id=g.gift_id)"
+                + " FROM " + prefix + "gifts g WHERE g.gift_id=?";
+        try (Connection c = conn(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, giftId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? mapGift(rs) : null;
+            }
+        } catch (SQLException ex) {
+            throw new StorageException("getGift failed", ex);
+        }
+    }
+
+    private Gift mapGift(ResultSet rs) throws SQLException {
+        return new Gift(rs.getString(1), rs.getString(2), rs.getString(3),
+                rs.getLong(4), rs.getLong(5), rs.getInt(6));
+    }
+
+    @Override
+    public List<byte[]> loadGiftItemData(String giftId) {
+        List<byte[]> out = new ArrayList<>();
+        String sql = "SELECT item_data FROM " + prefix + "gift_items WHERE gift_id=? ORDER BY seq ASC";
+        try (Connection c = conn(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, giftId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(rs.getBytes(1));
+                }
+            }
+        } catch (SQLException ex) {
+            throw new StorageException("loadGiftItemData failed", ex);
+        }
+        return out;
+    }
+
+    @Override
+    public boolean deleteGift(String giftId) {
+        try (Connection c = conn()) {
+            c.setAutoCommit(false);
+            try {
+                try (PreparedStatement ps = c.prepareStatement(
+                        "DELETE FROM " + prefix + "gift_items WHERE gift_id=?")) {
+                    ps.setString(1, giftId);
+                    ps.executeUpdate();
+                }
+                int removed;
+                try (PreparedStatement ps = c.prepareStatement(
+                        "DELETE FROM " + prefix + "gifts WHERE gift_id=?")) {
+                    ps.setString(1, giftId);
+                    removed = ps.executeUpdate();
+                }
+                c.commit();
+                return removed > 0;
+            } catch (SQLException ex) {
+                c.rollback();
+                throw ex;
+            } finally {
+                try {
+                    c.setAutoCommit(true);
+                } catch (SQLException ignored) {
+                }
+            }
+        } catch (SQLException ex) {
+            throw new StorageException("deleteGift failed", ex);
         }
     }
 }

@@ -1,6 +1,5 @@
 package com.azadkuu.yizhan.config;
 
-import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
 
 import java.util.ArrayList;
@@ -96,7 +95,6 @@ public class PluginConfig {
     private int apiMaxBodyBytes;
     private int apiRateLimitPerMinute;
     private int apiMaxAmountPerRequest;
-    private final List<ApiGift> apiGifts = new ArrayList<>();
 
     private final Set<String> blockedNamespaces = new HashSet<>();
     private final Set<String> blockedKeys = new HashSet<>();
@@ -265,51 +263,6 @@ public class PluginConfig {
         this.apiMaxBodyBytes = Math.max(1024, cfg.getInt("api.max-body-bytes", 8192));
         this.apiRateLimitPerMinute = Math.max(0, cfg.getInt("api.rate-limit-per-minute", 60));
         this.apiMaxAmountPerRequest = Math.max(1, Math.min(64, cfg.getInt("api.max-amount-per-request", 9)));
-        apiGifts.clear();
-        ConfigurationSection giftSection = cfg.getConfigurationSection("api.gifts");
-        if (giftSection != null) {
-            for (String giftId : giftSection.getKeys(false)) {
-                ConfigurationSection giftCfg = giftSection.getConfigurationSection(giftId);
-                if (giftCfg == null) {
-                    continue;
-                }
-                List<ApiGiftItem> giftItems = new ArrayList<>();
-                for (Map<?, ?> entry : giftCfg.getMapList("items")) {
-                    if (entry == null) {
-                        continue;
-                    }
-                    Object rawMaterial = entry.get("material");
-                    if (rawMaterial == null) {
-                        continue;
-                    }
-                    String material = String.valueOf(rawMaterial).trim();
-                    if (material.isEmpty()) {
-                        continue;
-                    }
-                    int itemAmount = 1;
-                    Object rawAmount = entry.get("amount");
-                    if (rawAmount instanceof Number number) {
-                        itemAmount = number.intValue();
-                    } else if (rawAmount != null) {
-                        try {
-                            itemAmount = Integer.parseInt(String.valueOf(rawAmount).trim());
-                        } catch (NumberFormatException ignored) {
-                            itemAmount = 1;
-                        }
-                    }
-                    itemAmount = Math.max(1, Math.min(64, itemAmount));
-                    Object rawName = entry.get("name");
-                    String name = rawName == null ? null : String.valueOf(rawName);
-                    giftItems.add(new ApiGiftItem(material, itemAmount, name));
-                }
-                if (giftItems.isEmpty()) {
-                    continue;
-                }
-                apiGifts.add(new ApiGift(giftId, giftCfg.getString("display", giftId),
-                        List.copyOf(giftItems)));
-            }
-        }
-
         String currency = cfg.getString("ship-fee.currency-key", "currency");
         this.currencyKey = currency == null || currency.isBlank()
                 ? "currency" : currency.trim().toLowerCase(Locale.ROOT);
@@ -596,30 +549,7 @@ public class PluginConfig {
         return apiMaxAmountPerRequest;
     }
 
-    public List<ApiGift> getApiGifts() {
-        return apiGifts;
-    }
-
-    /** 按 id 查礼物目录；站点只能投递这里登记过的礼物。 */
-    public ApiGift findApiGift(String id) {
-        if (id == null || id.isEmpty()) {
-            return null;
-        }
-        for (ApiGift gift : apiGifts) {
-            if (gift.id().equals(id)) {
-                return gift;
-            }
-        }
-        return null;
-    }
-
     public record AllowedItem(String key, String value) {
-    }
-
-    public record ApiGift(String id, String display, List<ApiGiftItem> items) {
-    }
-
-    public record ApiGiftItem(String material, int amount, String name) {
     }
 
     public record DailyRewardItem(String material, int amount) {
