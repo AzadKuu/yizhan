@@ -70,6 +70,7 @@ public class PluginConfig {
     private long dbConnectionTimeoutMs;
 
     private int mailboxSize;
+    private int giftMaxItems;
     /** 允许被绑定成邮箱的方块类型（大写 Material 名，SHULKER_BOX 通配全部潜影盒）。 */
     private List<String> mailboxAllowedBlocks = new ArrayList<>();
     private boolean linkMailEnabled;
@@ -215,6 +216,8 @@ public class PluginConfig {
         }
 
         this.mailboxSize = clampSize(cfg.getInt("mailbox.size", 45));
+        // 单个礼物的件数上限：默认跟随邮箱容量，最大 54（双箱，再大也没意义——一件就占一格）
+        this.giftMaxItems = Math.max(1, Math.min(54, cfg.getInt("gift.max-items", this.mailboxSize)));
         this.mailboxAllowedBlocks = new ArrayList<>();
         for (String raw : splitList(cfg.getString("mailbox.allowed-blocks",
                 "CHEST,TRAPPED_CHEST,BARREL,SHULKER_BOX"))) {
@@ -439,6 +442,10 @@ public class PluginConfig {
 
     public int getMailboxSize() {
         return mailboxSize;
+    }
+
+    public int getGiftMaxItems() {
+        return giftMaxItems;
     }
 
     public List<String> getMailboxAllowedBlocks() {

@@ -104,6 +104,16 @@ public interface Storage extends AutoCloseable {
      */
     int depositRawToMailbox(UUID player, List<byte[]> rawItems, int size);
 
+    /**
+     * 同一个事务里完成「写邮箱/溢出」+「把订单置为 done 或 done_overflow」。
+     * 避免两次提交之间进程崩溃导致「物品已到账、订单永远 pending」。
+     * 投递失败时整个事务回滚（物品不进邮箱），由调用方把订单标成 failed。
+     *
+     * @param orderId 已经 insertApiOrder 占位过的单号
+     * @return 溢出到待领取队列的件数
+     */
+    int depositRawAndCompleteOrder(UUID player, String orderId, List<byte[]> rawItems, int size);
+
     int countMailboxOverflow(UUID player);
 
     int reclaimMailboxOverflow(UUID player, int size);
@@ -180,10 +190,12 @@ public interface Storage extends AutoCloseable {
     boolean deleteItemTemplate(String code);
 
     /** 建 / 覆盖礼物：写元数据并整体替换物品快照（item_data 存 ItemStack 原始字节）。 */
-    void saveGift(String giftId, String display, String serverId, List<ItemStack> items);
+    /** 覆盖写一个礼物；items 超过 maxItems 时返回 false（不改库）。 */
+    boolean saveGift(String giftId, String display, String serverId, List<ItemStack> items, int maxItems);
 
-    /** 追加快照；礼物不存在或已达 {@code GiftRules.MAX_ITEMS} 返回 false。 */
-    boolean addGiftItem(String giftId, ItemStack item);
+    /** 追加快照；礼物不存在或已达 maxItems 返回 false。 */
+    /** 追加一件；礼物不存在或已达 maxItems 时返回 false。 */
+    boolean addGiftItem(String giftId, ItemStack item, int maxItems);
 
     List<Gift> listGifts();
 

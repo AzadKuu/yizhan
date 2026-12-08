@@ -121,4 +121,9 @@ api:
   max-amount-per-request: 9       # 单次请求 amount 上限（会被夹到 1..64）
   # 礼物目录不再写在配置里：管理员在游戏内用主手物品定义（/yz gift set <id>），
   # 物品以 ItemStack 序列化后的原始字节存进数据库（yz_gifts / yz_gift_items），
-  # API 发出去的物品与设置时逐字节一致；网站只能投递这些 id，不能传任何物品数据（防注入）。
+  # 投递路径不反序列化，入库字节与设置时一致；网站只能投递这些 id，不能传任何物品数据（防注入）。
+
+gift:
+  # 单个礼物最多包含多少件物品（每件占邮箱一格）。默认跟随 mailbox.size。
+  # 注意 slots = 件数 x 份数：45 件的礼物只能 amount=1，amount>1 会 507 mailbox_full。
+  max-items: 45

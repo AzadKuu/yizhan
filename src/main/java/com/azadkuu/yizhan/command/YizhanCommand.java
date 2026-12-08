@@ -1247,7 +1247,7 @@ public class YizhanCommand implements CommandExecutor, TabCompleter {
         }
         String giftId = args[2].toLowerCase(Locale.ROOT);
         ItemStack item = player.getInventory().getItemInMainHand();
-        String error = GiftRules.checkItem(item.getType(), giftId, 0);
+        String error = GiftRules.checkItem(item.getType(), giftId, 0, config.getGiftMaxItems());
         if (error != null) {
             Msg.send(sender, config.getPrefix(), "&c" + error);
             return;
@@ -1259,7 +1259,11 @@ public class YizhanCommand implements CommandExecutor, TabCompleter {
             display = display.substring(0, 128);
         }
         boolean existed = storage.getGift(giftId) != null;
-        storage.saveGift(giftId, display, config.getServerId(), List.of(item.clone()));
+        if (!storage.saveGift(giftId, display, config.getServerId(), List.of(item.clone()),
+                config.getGiftMaxItems())) {
+            Msg.send(sender, config.getPrefix(), "&c保存失败：件数超过上限（&f" + config.getGiftMaxItems() + " &c件）");
+            return;
+        }
         Msg.send(sender, config.getPrefix(), "&a已" + (existed ? "覆盖" : "创建") + "礼物 &f" + giftId
                 + " &7（1 件，物品已按原始字节存为快照）");
     }
@@ -1284,13 +1288,15 @@ public class YizhanCommand implements CommandExecutor, TabCompleter {
             return;
         }
         ItemStack item = player.getInventory().getItemInMainHand();
-        String error = GiftRules.checkItem(item.getType(), giftId, gift.itemCount());
+        String error = GiftRules.checkItem(item.getType(), giftId, gift.itemCount(),
+                config.getGiftMaxItems());
         if (error != null) {
             Msg.send(sender, config.getPrefix(), "&c" + error);
             return;
         }
-        if (!storage.addGiftItem(giftId, item.clone())) {
-            Msg.send(sender, config.getPrefix(), "&c追加失败：礼物可能刚被删除或已达件数上限");
+        if (!storage.addGiftItem(giftId, item.clone(), config.getGiftMaxItems())) {
+            Msg.send(sender, config.getPrefix(), "&c追加失败：礼物可能刚被删除，或已达上限（&f"
+                    + config.getGiftMaxItems() + " &c件）");
             return;
         }
         Msg.send(sender, config.getPrefix(), "&a已追加到礼物 &f" + giftId + " &7（现在 "
@@ -1502,7 +1508,8 @@ public class YizhanCommand implements CommandExecutor, TabCompleter {
         Msg.send(sender, config.getPrefix(), "&f/yz item add <代号> &7手持物品登记为模板（自定义物品，需 yizhan.admin）");
         Msg.send(sender, config.getPrefix(), "&f/yz item <list|remove> &7查看/删除物品模板");
         Msg.send(sender, config.getPrefix(), "&f/yz gift set <id> [显示名...] &7把主手物品设为礼物（存数据库，覆盖旧的）");
-        Msg.send(sender, config.getPrefix(), "&f/yz gift <add|list|info|remove> &7管理礼物目录");
+        Msg.send(sender, config.getPrefix(), "&f/yz gift <add|list|info|remove> &7管理礼物目录（单礼物最多 &f"
+                + config.getGiftMaxItems() + " &7件，见 gift.max-items）");
         Msg.send(sender, config.getPrefix(), "&f/yz gift give <玩家> <id> [份数] &7手动发放礼物（走邮箱）");
         Msg.send(sender, config.getPrefix(), "&f/yz discarded &7打开丢弃物品仓库（管理员领取）");
         Msg.send(sender, config.getPrefix(), "&f/yz debugitem &7诊断主手物品（PDC 键、SNBT 与拦截判定）");

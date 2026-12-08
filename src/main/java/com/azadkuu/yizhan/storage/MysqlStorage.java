@@ -13,7 +13,6 @@ import com.azadkuu.yizhan.model.Shipment;
 import com.azadkuu.yizhan.model.ShipmentStatus;
 import com.azadkuu.yizhan.model.Station;
 import com.azadkuu.yizhan.model.StationMode;
-import com.azadkuu.yizhan.util.GiftRules;
 import com.azadkuu.yizhan.util.ItemSerializer;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -1430,6 +1429,38 @@ public class MysqlStorage implements Storage {
     }
 
     @Override
+    public int depositRawAndCompleteOrder(UUID player, String orderId, List<byte[]> rawItems, int size) {
+        try (Connection c = conn()) {
+            c.setAutoCommit(false);
+            try {
+                // 物品落在邮箱里和订单变更是同一个事务：要么都生效，要么都回滚
+                int stashed = depositRawToMailboxInternal(c, player, rawItems, size);
+                String status = stashed > 0 ? "done_overflow" : "done";
+                try (PreparedStatement ps = c.prepareStatement("UPDATE " + prefix
+                        + "api_orders SET status=? WHERE order_id=?")) {
+                    ps.setString(1, status);
+                    ps.setString(2, orderId);
+                    if (ps.executeUpdate() == 0) {
+                        throw new SQLException("api order not found: " + orderId);
+                    }
+                }
+                c.commit();
+                return stashed;
+            } catch (SQLException ex) {
+                c.rollback();
+                throw ex;
+            } finally {
+                try {
+                    c.setAutoCommit(true);
+                } catch (SQLException ignored) {
+                }
+            }
+        } catch (SQLException ex) {
+            throw new StorageException("depositRawAndCompleteOrder failed", ex);
+        }
+    }
+
+    @Override
     public int depositRawToMailbox(UUID player, List<byte[]> rawItems, int size) {
         try (Connection c = conn()) {
             c.setAutoCommit(false);
@@ -2143,7 +2174,17 @@ public class MysqlStorage implements Storage {
     // ------------------------------------------------------------ 礼物目录
 
     @Override
-    public void saveGift(String giftId, String display, String serverId, List<ItemStack> items) {
+    public boolean saveGift(String giftId, String display, String serverId, List<ItemStack> items,
+                            int maxItems) {
+        int itemCount = 0;
+        for (ItemStack item : items) {
+            if (item != null && !item.getType().isAir()) {
+                itemCount++;
+            }
+        }
+        if (itemCount == 0 || itemCount > maxItems) {
+            return false;
+        }
         long now = System.currentTimeMillis();
         try (Connection c = conn()) {
             c.setAutoCommit(false);
@@ -2179,6 +2220,7 @@ public class MysqlStorage implements Storage {
                     ps.executeBatch();
                 }
                 c.commit();
+                return true;
             } catch (SQLException ex) {
                 c.rollback();
                 throw ex;
@@ -2194,7 +2236,7 @@ public class MysqlStorage implements Storage {
     }
 
     @Override
-    public boolean addGiftItem(String giftId, ItemStack item) {
+    public boolean addGiftItem(String giftId, ItemStack item, int maxItems) {
         byte[] data = ItemSerializer.serialize(item);
         long now = System.currentTimeMillis();
         try (Connection c = conn()) {
@@ -2224,7 +2266,7 @@ public class MysqlStorage implements Storage {
                         maxSeq = rs.getInt(2);
                     }
                 }
-                if (count >= GiftRules.MAX_ITEMS) {
+                if (count >= maxItems) {
                     c.rollback();
                     return false;
                 }

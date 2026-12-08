@@ -206,6 +206,12 @@ public class ApiHandler implements HttpHandler {
             throw new HttpError(400, "invalid_request");
         }
 
+        // 幂等查重放在最前面：已存在的单号必须回 409，不能被后面的 404/507 抢先
+        // （网站重试时邮箱可能已经满了，那时候它更需要知道「这单已经发过了」）
+        if (orderId != null && storage.getApiOrder(orderId) != null) {
+            throw new HttpError(409, duplicateOrderBody(orderId));
+        }
+
         Gift gift = storage.getGift(giftId);
         if (gift == null) {
             throw new HttpError(404, "unknown_gift");
@@ -250,14 +256,18 @@ public class ApiHandler implements HttpHandler {
         ApiOrder order = new ApiOrder(finalOrderId, target.uuid(), playerName, giftId, amount,
                 slots, "pending", System.currentTimeMillis());
         if (!storage.insertApiOrder(order)) {
+            // 并发下同一单号被别的请求抢先占位：回 409，并带上它当前的状态
             throw new HttpError(409, duplicateOrderBody(finalOrderId));
         }
 
         int stashed;
         try {
-            stashed = mailboxService.deliverGiftRawNow(target.uuid(), rawItems, amount);
+            // 物品写入与订单完成在同一个事务里，不会再出现「到账但订单 pending」
+            stashed = storage.depositRawAndCompleteOrder(target.uuid(), finalOrderId, rawItems,
+                    config.getMailboxSize());
         } catch (RuntimeException ex) {
-            plugin.getLogger().log(Level.WARNING, "API 投递失败 order=" + finalOrderId, ex);
+            // 事务已回滚，物品没进邮箱；尽力把占位订单标成 failed（占位行保留，防止同单号重复发货）
+            plugin.getLogger().log(Level.WARNING, "API 投递事务失败 order=" + finalOrderId, ex);
             try {
                 storage.updateApiOrderStatus(finalOrderId, "failed");
             } catch (RuntimeException ignored) {
@@ -266,12 +276,12 @@ public class ApiHandler implements HttpHandler {
             throw new HttpError(500, "delivery_failed");
         }
 
-        String status = stashed > 0 ? "done_overflow" : "done";
-        storage.updateApiOrderStatus(finalOrderId, status);
+        boolean overflowed = stashed > 0;
+        String status = overflowed ? "done_overflow" : "done";
 
         JsonObject body = successBody(target, giftId, amount, slots,
                 usedSlots + slots, finalOrderId);
-        body.addProperty("overflowed", stashed > 0);
+        body.addProperty("overflowed", overflowed);
         body.addProperty("status", status);
         send(exchange, 200, body);
     }

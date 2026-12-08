@@ -115,7 +115,7 @@ export JAVA_HOME=/path/to/jdk-21 && mvn -B -DskipTests package
 | `/yizhan item list` | 列出已登记的物品模板代号 |
 | `/yizhan item remove <代号>` | 删除某个物品模板 |
 | `/yizhan gift set <id> [显示名...]` | 把主手物品设为礼物（字节快照存数据库，覆盖同名礼物）（需 `yizhan.admin`） |
-| `/yizhan gift add <id>` | 把主手物品追加到已有礼物（单礼物上限 27 件） |
+| `/yizhan gift add <id>` | 把主手物品追加到已有礼物（上限 `gift.max-items`，默认跟随 `mailbox.size`） |
 | `/yizhan gift <list\|info\|remove>` | 查看 / 删除礼物目录 |
 | `/yizhan gift give <玩家> <id> [份数]` | 手动发放礼物（走邮箱） |
 | `/yizhan discarded` | 打开丢弃物品仓库 GUI，取出投递超时被暂存的物品（需 `yizhan.admin`） |
@@ -328,7 +328,14 @@ api:
   rate-limit-per-minute: 60 # 每个来源 IP 每分钟最多请求数，0 = 不限
   max-amount-per-request: 9 # 单次 amount 上限（1..64）
 # 礼物目录不在这里配置：管理员在游戏内 /yz gift set <id> 定义，存数据库（见下）
+
+gift:
+  # 单个礼物最多多少件（每件占邮箱一格）。默认跟随 mailbox.size（默认 45），夹到 1..54。
+  max-items: 45
 ```
+
+- **容量算式**：`slots_used = 礼物件数 × amount`。默认 `mailbox.size = 45`、`gift.max-items = 45`，所以 45 件的礼物只能 `amount = 1`；`amount > 1` 会按顺序被 `507 mailbox_full` 拒掉（这是预期行为，网站要自己按 `slots_used` 算，别盲目重试）。
+- 想一次发很多件：要么把礼物拆小，要么接受 `done_overflow`（超出 45 格的部分进 `yz_mailbox_overflow` 待领取队列）。
 
 - 重启或 `/yizhan reload` 后生效；启动日志会打印 `API 监听 http://127.0.0.1:8791（礼物目录 N 个）`，**不会**打印密钥。
 - 礼物目录由管理员在游戏内定义（`/yz gift set`），物品以 `ItemStack#serializeAsBytes()` 的原始字节存进数据库；投递时把这些字节**原样写进邮箱**（不反序列化、不清洗、不 re-encode），所以 `yz_mailbox_items.item_data` 与 `yz_gift_items.item_data` 字节相同。
@@ -342,7 +349,7 @@ api:
 | 命令 | 说明 |
 |---|---|
 | `/yz gift set <id> [显示名...]` | 把主手物品设为礼物（覆盖同名礼物，件数重置为 1）；显示名支持中文和 `&` 颜色码 |
-| `/yz gift add <id>` | 把主手物品追加到已有礼物（单个礼物上限 27 件） |
+| `/yz gift add <id>` | 把主手物品追加到已有礼物（上限 `gift.max-items`，默认跟随 `mailbox.size`） |
 | `/yz gift list` | 列出 id / 显示名 / 件数 / 首件材质 |
 | `/yz gift info <id>` | 查看每件的材质、数量和自定义名 |
 | `/yz gift remove <id>` | 删除礼物及其全部物品快照 |

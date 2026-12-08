@@ -12,9 +12,6 @@ import java.util.regex.Pattern;
  */
 public final class GiftRules {
 
-    /** 单个礼物最多包含的物品件数。 */
-    public static final int MAX_ITEMS = 27;
-
     private static final Pattern ID_PATTERN = Pattern.compile("^[a-z0-9_-]{1,32}$");
 
     private GiftRules() {
@@ -31,17 +28,19 @@ public final class GiftRules {
      * @param hand         主手物品的材质，null 表示空手
      * @param giftId       礼物 id
      * @param currentCount 该礼物当前已有的件数
+     * @param maxItems     允许的最大件数（来自 {@code gift.max-items} 配置）
      * @return 中文错误提示；null 表示通过
      */
-    public static String checkItem(Material hand, String giftId, int currentCount) {
+    public static String checkItem(Material hand, String giftId, int currentCount, int maxItems) {
         if (!isValidId(giftId)) {
             return "礼物 id 只能是 1-32 位小写字母、数字、下划线或短横线（例如 newbie-pack）";
         }
         if (hand == null || hand.isAir()) {
             return "主手没有物品，先拿好要设置为礼物的物品再执行";
         }
-        if (currentCount >= MAX_ITEMS) {
-            return "这个礼物已经有 " + MAX_ITEMS + " 件，达到上限了；要重新设置请先 /yz gift remove";
+        if (currentCount >= maxItems) {
+            return "这个礼物已经有 " + currentCount + " 件，上限是 " + maxItems
+                    + " 件；要重新设置请先 /yz gift remove，或调大 gift.max-items";
         }
         return null;
     }

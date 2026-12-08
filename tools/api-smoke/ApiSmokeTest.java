@@ -1,5 +1,6 @@
 import com.azadkuu.yizhan.api.ApiHandler;
 import com.azadkuu.yizhan.config.PluginConfig;
+import com.azadkuu.yizhan.model.ApiOrder;
 import com.azadkuu.yizhan.model.Gift;
 import com.azadkuu.yizhan.service.MailboxService;
 import com.azadkuu.yizhan.storage.Storage;
@@ -7,6 +8,7 @@ import com.azadkuu.yizhan.util.GiftRules;
 import com.sun.net.httpserver.HttpServer;
 import org.bukkit.Material;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.inventory.ItemStack;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -21,6 +23,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -57,6 +60,11 @@ public final class ApiSmokeTest {
 
         PluginConfig cfg = load(keyed);
         check("max-amount 默认 9", cfg.getApiMaxAmountPerRequest() == 9);
+        check("gift.max-items 默认跟随 mailbox.size", cfg.getGiftMaxItems() == cfg.getMailboxSize());
+        PluginConfig giftCfg = load(withMaxItems(keyed, "54"));
+        check("gift.max-items 可配（54）", giftCfg.getGiftMaxItems() == 54);
+        PluginConfig clampCfg = load(withMaxItems(keyed, "999"));
+        check("gift.max-items 夹到 54", clampCfg.getGiftMaxItems() == 54);
         check("rate-limit 默认 60", cfg.getApiRateLimitPerMinute() == 60);
         check("max-body 默认 8192", cfg.getApiMaxBodyBytes() == 8192);
         check("enabled 默认 false", !cfg.isApiEnabled());
@@ -70,13 +78,17 @@ public final class ApiSmokeTest {
         check("gift id 空非法", !GiftRules.isValidId(""));
         check("gift id 超长非法", !GiftRules.isValidId("a".repeat(33)));
         try {
-            String badId = GiftRules.checkItem(Material.DIAMOND, "BAD ID", 0);
+            String badId = GiftRules.checkItem(Material.DIAMOND, "BAD ID", 0, 45);
             check("非法 id 报错", badId != null && badId.contains("礼物 id"));
-            String air = GiftRules.checkItem(Material.AIR, "newbie-pack", 0);
+            String air = GiftRules.checkItem(Material.AIR, "newbie-pack", 0, 45);
             check("空手报错", air != null && air.contains("主手没有物品"));
-            check("正常输入通过", GiftRules.checkItem(Material.DIAMOND, "newbie-pack", 0) == null);
-            String limit = GiftRules.checkItem(Material.DIAMOND, "newbie-pack", GiftRules.MAX_ITEMS);
-            check("超件数报错", limit != null && limit.contains("上限"));
+            check("正常输入通过", GiftRules.checkItem(Material.DIAMOND, "newbie-pack", 0, 45) == null);
+            check("件数上限边界：44/45 通过",
+                    GiftRules.checkItem(Material.DIAMOND, "newbie-pack", 44, 45) == null);
+            String limit = GiftRules.checkItem(Material.DIAMOND, "newbie-pack", 45, 45);
+            check("件数上限边界：45/45 拒绝", limit != null && limit.contains("上限") && limit.contains("45"));
+            check("件数上限可配：9/9 拒绝",
+                    GiftRules.checkItem(Material.DIAMOND, "newbie-pack", 9, 9) != null);
         } catch (Throwable error) {
             check("GiftRules（离线无法加载 Material，跳过）", true);
         }
@@ -107,6 +119,13 @@ public final class ApiSmokeTest {
         HttpServer serverWithGift = start(cfg,
                 fakeStorage(List.of(new Gift("daily-bonus", "&a每日礼包", "survival-1", 0L, 0L, 2))), 18793);
         HttpServer serverLimited = start(limited, fakeStorage(List.of()), 18792);
+        ApiOrder existingDone = new ApiOrder("dup-1", UUID.randomUUID(), "Steve", "daily-bonus", 1, 2,
+                "done", System.currentTimeMillis());
+        Gift bigGift = new Gift("daily-bonus", "&a每日礼包", "survival-1", 0L, 0L, 27);
+        // 18794：礼物不存在 + 邮箱已满 + 单号已存在 → 必须回 409（早于 404 / 507）
+        HttpServer serverDupEarly = start(cfg, fakeStorageForOrder(null, existingDone, 0, 45), 18794);
+        // 18795：礼物存在且有 27 件 + 邮箱满 → amount=5 需要 135 槽，仍必须回 409 而不是 507
+        HttpServer serverDupFull = start(cfg, fakeStorageForOrder(bigGift, existingDone, 27, 45), 18795);
         Thread watchdog = new Thread(() -> {
             try {
                 Thread.sleep(60_000L);
@@ -171,6 +190,18 @@ public final class ApiSmokeTest {
             check("带 body 的 401 也回 JSON", raw.startsWith("HTTP/1.1 401")
                     && raw.contains("\"error\":\"unauthorized\""));
 
+            // 幂等查重必须早于礼物/容量校验：否则网站重试会拿到 404/507 而不是 duplicate_order
+            Res dupA = req(18794, "POST", "/api/gift", "Bearer " + KEY, null,
+                    "{\"player\":\"Steve\",\"gift\":\"daily-bonus\",\"amount\":1,\"order_id\":\"dup-1\"}");
+            expect("重复单号先于礼物校验回 409", 409, "duplicate_order", dupA);
+            check("409 带首次订单状态", dupA.body != null && dupA.body.contains("\"status\":\"done\""));
+            Res dupB = req(18795, "POST", "/api/gift", "Bearer " + KEY, null,
+                    "{\"player\":\"Steve\",\"gift\":\"daily-bonus\",\"amount\":5,\"order_id\":\"dup-1\"}");
+            expect("重复单号先于容量校验回 409（不是 507）", 409, "duplicate_order", dupB);
+            Res orderLookup = req(18794, "GET", "/api/order/dup-1", "Bearer " + KEY, null, null);
+            check("查订单读的是库里的状态", orderLookup.status == 200 && orderLookup.body != null
+                    && orderLookup.body.contains("\"status\":\"done\""));
+
             Res first = req(18792, "GET", "/api/gifts", "Bearer " + KEY, null, null);
             Res second = req(18792, "GET", "/api/gifts", "Bearer " + KEY, null, null);
             Res third = req(18792, "GET", "/api/gifts", "Bearer " + KEY, null, null);
@@ -183,11 +214,21 @@ public final class ApiSmokeTest {
             server.stop(0);
             serverWithGift.stop(0);
             serverLimited.stop(0);
+            serverDupEarly.stop(0);
+            serverDupFull.stop(0);
         }
 
         System.out.println();
         System.out.println("PASS=" + pass + " FAIL=" + fail);
         Runtime.getRuntime().halt(fail > 0 ? 1 : 0);
+    }
+
+    /** 优先替换配置里已有的 max-items；没有 gift 段就追加，避免重复键。 */
+    private static String withMaxItems(String yaml, String value) {
+        if (yaml.contains("max-items:")) {
+            return yaml.replaceFirst("(?m)^(\\s*)max-items:.*$", "$1max-items: " + value);
+        }
+        return yaml + "\ngift:\n  max-items: " + value + "\n";
     }
 
     private static PluginConfig load(String yaml) throws Exception {
@@ -209,6 +250,34 @@ public final class ApiSmokeTest {
                     case "loadGiftItemData" -> List.of();
                     case "loadMailboxItems" -> Map.of();
                     case "toString" -> "fake-storage";
+                    case "hashCode" -> 1;
+                    case "equals" -> proxy == methodArgs[0];
+                    default -> defaultValue(method.getReturnType());
+                });
+    }
+
+    /**
+     * 假 Storage：模拟「订单已存在」的场景，用来验证查重顺序与 /api/order 的状态来源。
+     * gift 为 null 时 getGift 返回 null；giftItems 控制礼物快照件数；mailboxUsed 控制已占槽位。
+     */
+    private static Storage fakeStorageForOrder(Gift gift, ApiOrder existing, int giftItems, int mailboxUsed) {
+        List<byte[]> raw = new ArrayList<>();
+        for (int i = 0; i < giftItems; i++) {
+            raw.add(new byte[]{(byte) 0x1F, (byte) 0x8B, (byte) i});
+        }
+        Map<Integer, ItemStack> mailbox = new HashMap<>();
+        for (int i = 0; i < mailboxUsed; i++) {
+            mailbox.put(i, null);
+        }
+        return (Storage) Proxy.newProxyInstance(ApiSmokeTest.class.getClassLoader(),
+                new Class<?>[]{Storage.class}, (proxy, method, methodArgs) -> switch (method.getName()) {
+                    case "getGift" -> gift;
+                    case "listGifts" -> gift == null ? List.of() : List.of(gift);
+                    case "loadGiftItemData" -> raw;
+                    case "getApiOrder" -> existing;
+                    case "loadMailboxItems" -> mailbox;
+                    case "insertApiOrder" -> false;
+                    case "toString" -> "fake-order-storage";
                     case "hashCode" -> 1;
                     case "equals" -> proxy == methodArgs[0];
                     default -> defaultValue(method.getReturnType());
