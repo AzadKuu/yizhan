@@ -312,7 +312,7 @@ allowed-items:
 
 ## HTTP API（礼物投递）
 
-给外部网站用：网站只能传「礼物 id + 数量」，物品由管理员在游戏里用 `/yz gift set` 定义，以 `ItemStack` 原始字节存数据库（**不接受**网站传任何物品 / NBT / 组件，从根上杜绝注入）。API 发出去的物品与设置时**逐字节一致**（自定义名、lore、附魔、PDC、custom_model_data、容器内容全都在）。投递目标是玩家**邮箱**，玩家离线也能收到，上线后在邮箱里领取。
+给外部网站用：网站只能传「礼物 id + 数量」，物品由管理员在游戏里用 `/yz gift set` 定义，以 `ItemStack` 原始字节存数据库（**不接受**网站传任何物品 / NBT / 组件，从根上杜绝注入）。投递路径**不反序列化**：邮箱里写入的就是设置时那串字节（自定义名、lore、附魔、PDC、custom_model_data、容器内容全都在）。投递目标是玩家**邮箱**，玩家离线也能收到，上线后在邮箱里领取。
 
 默认**关闭**，且只在需要收礼物的那台子服上打开一份（多台同时开会出现「同一订单在两台各发一次」）。接口只监听 `127.0.0.1`，外部访问必须走 SSH 隧道。
 
@@ -331,7 +331,7 @@ api:
 ```
 
 - 重启或 `/yizhan reload` 后生效；启动日志会打印 `API 监听 http://127.0.0.1:8791（礼物目录 N 个）`，**不会**打印密钥。
-- 礼物目录由管理员在游戏内定义（`/yz gift set`），物品以 `ItemStack#serializeAsBytes()` 的原始字节存进数据库，投递时原样反序列化、**不做任何 re-encode / 清洗**，所以和设置时**逐字节一致**（自定义名、lore、附魔、PDC、custom_model_data、容器内容全都在）。
+- 礼物目录由管理员在游戏内定义（`/yz gift set`），物品以 `ItemStack#serializeAsBytes()` 的原始字节存进数据库；投递时把这些字节**原样写进邮箱**（不反序列化、不清洗、不 re-encode），所以 `yz_mailbox_items.item_data` 与 `yz_gift_items.item_data` 字节相同。
 - 网站只能传礼物 id，**不能**传材质 / NBT / 组件，从根上杜绝注入。
 - 投递是「安静入库」：只把物品写进玩家邮箱（离线玩家同样收得到，邮箱按 UUID 存），不额外推送聊天通知，避免网站批量调用时给玩家刷屏。
 
@@ -350,18 +350,20 @@ api:
 
 - 礼物 id：1-32 位小写字母、数字、下划线或短横线。
 - 主手必须是物品；`set` / `add` 存的是**字节快照**，之后改配置、升级插件都不影响已存的礼物，需要变更就重新 `set`。
-- 验收「完全一致」：
+- 验收「完全一致」请**比数据库里的 blob sha256**，不要用「取出来重新序列化再比对」：
 
-```bash
-# 1) 设一件带自定义名 + 附魔 + PDC 的钻石剑
-/yz gift set test1 &b测试剑
-/yz gift give <自己> test1
+  ```bash
+  # 1) 设一件带自定义名 + 附魔 + PDC 的钻石剑，然后发给自己
+  /yz gift set test1 &b测试剑
+  /yz gift give <自己> test1
 
-# 2) 从邮箱取出后，逐字节对比
-data get entity @s SelectedItem
-```
+  # 2) 直接比对两边的 blob（脚本见下）
+  bash tools/verify-gift-bytes.sh test1 <自己 UUID> <起始 slot> <结束 slot>
+  ```
 
-  取出物品的 SNBT 应与设置时一致；数据库里 `yz_gift_items.item_data` 的首字节应为 `1F 8B`（gzip 魔数）。
+  > 为什么不能比 SNBT / 重新序列化后的字节：26.3 的 `CompoundTag` 底层是 `HashMap`，**键顺序本身不稳定**，反序列化再序列化可能把 `components` 里的键换顺序（gzip 长度也会跟着变），而物品语义其实一致。只有库里的原始 blob 才是准绳；`yz_gift_items.item_data` 首字节应为 `1F 8B`（gzip 魔数）。
+
+  `tools/verify-gift-bytes.sh` 用 `mysql --batch --raw --skip-column-names` 把 blob 落盘（`--raw` 防转义、读完 `rstrip(b'\n')` 防尾部换行污染），逐个算 sha256 并要求邮箱里的每件都能在礼物里找到同 sha256 的快照；全相同退 `0`，有差异打印 slot + 两侧 sha256 并退 `1`。
 
 ### 隧道
 

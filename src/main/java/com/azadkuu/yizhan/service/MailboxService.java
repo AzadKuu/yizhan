@@ -65,18 +65,25 @@ public class MailboxService {
      * 必须与设置时逐字节一致。也不推通知、不发上线提醒——HTTP API 一次调用只应安静入库，
      * 避免网站批量调用时给玩家刷屏。</p>
      */
-    public int deliverGiftNow(UUID target, List<ItemStack> templates, int copies) {
-        int safeCopies = Math.max(1, copies);
-        List<ItemStack> items = new ArrayList<>(templates.size() * safeCopies);
-        for (int copy = 0; copy < safeCopies; copy++) {
-            for (ItemStack template : templates) {
-                if (template != null && !template.getType().isAir()) {
-                    // 整份复制：不合并、不改 count，保持与设置时一致
-                    items.add(template.clone());
+    /**
+     * 礼物投递：原始字节直通——不反序列化、不重新序列化、不清洗、不发通知。
+     * 入库字节与管理员设置礼物时完全一致（NBT 键顺序不会被打乱）。
+     *
+     * @param rawItems ItemStack#serializeAsBytes() 的原始字节
+     * @param copies   整份礼物发几份；同一份字节会被重复引用，写库时由 JDBC 拷贝
+     * @return 溢出到待领取队列的件数
+     */
+    public int deliverGiftRawNow(UUID target, List<byte[]> rawItems, int copies) {
+        int repeat = Math.max(1, copies);
+        List<byte[]> expanded = new ArrayList<>(rawItems.size() * repeat);
+        for (int copy = 0; copy < repeat; copy++) {
+            for (byte[] data : rawItems) {
+                if (data != null && data.length > 0) {
+                    expanded.add(data);
                 }
             }
         }
-        return storage.depositToMailbox(target, items, config.getMailboxSize());
+        return storage.depositRawToMailbox(target, expanded, config.getMailboxSize());
     }
 
     /** 投递前净化：只保留白名单 open_url，剥掉 run_command 之类可执行点击。 */

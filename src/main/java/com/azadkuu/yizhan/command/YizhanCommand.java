@@ -1393,23 +1393,18 @@ public class YizhanCommand implements CommandExecutor, TabCompleter {
                 tell(sender, "&7不存在礼物 &f" + giftId);
                 return;
             }
-            List<ItemStack> templates = new ArrayList<>();
+            // 原始字节直通，和 API 投递同一条路径
+            List<byte[]> rawItems = new ArrayList<>();
             for (byte[] data : storage.loadGiftItemData(giftId)) {
-                ItemStack stack;
-                try {
-                    stack = ItemSerializer.deserialize(data);
-                } catch (RuntimeException ex) {
-                    stack = null;
-                }
-                if (stack != null && !stack.getType().isAir()) {
-                    templates.add(stack);
+                if (data != null && data.length > 0) {
+                    rawItems.add(data);
                 }
             }
-            if (templates.isEmpty()) {
+            if (rawItems.isEmpty()) {
                 tell(sender, "&c礼物 &f" + giftId + " &c没有可用的物品快照，无法发放");
                 return;
             }
-            int slots = templates.size() * finalCopies;
+            int slots = rawItems.size() * finalCopies;
             int used = storage.loadMailboxItems(targetId).size();
             if (slots > config.getMailboxSize() - used) {
                 tell(sender, "&c邮箱空间不足：这份礼物需要 &f" + slots + " &c个槽位，剩余 &f"
@@ -1418,7 +1413,7 @@ public class YizhanCommand implements CommandExecutor, TabCompleter {
             }
             int stashed;
             try {
-                stashed = mailboxService.deliverGiftNow(targetId, templates, finalCopies);
+                stashed = mailboxService.deliverGiftRawNow(targetId, rawItems, finalCopies);
             } catch (RuntimeException ex) {
                 plugin.getLogger().log(java.util.logging.Level.WARNING,
                         "手动发放礼物失败 " + giftId + " -> " + targetId, ex);

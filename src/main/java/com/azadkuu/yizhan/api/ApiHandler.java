@@ -213,14 +213,21 @@ public class ApiHandler implements HttpHandler {
 
         PlayerRef target = resolvePlayer(playerRaw);
 
-        // 物品快照按原样反序列化：不清洗、不重编码，保证与管理员设置时逐字节一致
-        List<ItemStack> templates = loadGiftTemplates(giftId);
-        if (templates.isEmpty()) {
+        // 原始字节直通：不反序列化，入库字节 = 管理员设置礼物时的字节
+        // （ItemStack 的 NBT 底层是 HashMap，反序列化再序列化可能改变键顺序）
+        List<byte[]> rawItems = storage.loadGiftItemData(giftId);
+        int itemCount = 0;
+        for (byte[] data : rawItems) {
+            if (data != null && data.length > 0) {
+                itemCount++;
+            }
+        }
+        if (itemCount == 0) {
             plugin.getLogger().warning("礼物 " + giftId + " 没有可用的物品快照，拒绝投递");
             throw new HttpError(500, "gift_invalid");
         }
         // 每件独立占一个邮箱槽位；可堆叠物品也不合并
-        int slots = templates.size() * amount;
+        int slots = itemCount * amount;
         if (slots > config.getMailboxSize()) {
             JsonObject extra = new JsonObject();
             extra.addProperty("slots_used", slots);
@@ -248,7 +255,7 @@ public class ApiHandler implements HttpHandler {
 
         int stashed;
         try {
-            stashed = mailboxService.deliverGiftNow(target.uuid(), templates, amount);
+            stashed = mailboxService.deliverGiftRawNow(target.uuid(), rawItems, amount);
         } catch (RuntimeException ex) {
             plugin.getLogger().log(Level.WARNING, "API 投递失败 order=" + finalOrderId, ex);
             try {
@@ -288,7 +295,7 @@ public class ApiHandler implements HttpHandler {
 
     // ---------------------------------------------------------------- 业务辅助
 
-    /** 读礼物的物品快照；坏掉的单件跳过（一条脏数据不该把整个目录接口打挂）。 */
+    /** 读礼物的物品快照并反序列化——只用于 GET /api/gifts 的展示信息；投递不经过这里（原始字节直通）。 */
     private List<ItemStack> loadGiftTemplates(String giftId) {
         List<ItemStack> out = new ArrayList<>();
         for (byte[] data : storage.loadGiftItemData(giftId)) {

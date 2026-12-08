@@ -97,6 +97,13 @@ public interface Storage extends AutoCloseable {
 
     int depositToMailbox(UUID player, List<ItemStack> items, int size);
 
+    /**
+     * 把**原始字节**直接写进邮箱（不反序列化、不重新序列化）。
+     * 用于礼物投递：入库字节与设置礼物时完全一致，避免 NBT 键顺序被重排。
+     * 返回溢出到待领取队列的件数。
+     */
+    int depositRawToMailbox(UUID player, List<byte[]> rawItems, int size);
+
     int countMailboxOverflow(UUID player);
 
     int reclaimMailboxOverflow(UUID player, int size);

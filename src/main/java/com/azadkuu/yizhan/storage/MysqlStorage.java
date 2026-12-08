@@ -1429,6 +1429,86 @@ public class MysqlStorage implements Storage {
         return leftover.size();
     }
 
+    @Override
+    public int depositRawToMailbox(UUID player, List<byte[]> rawItems, int size) {
+        try (Connection c = conn()) {
+            c.setAutoCommit(false);
+            try {
+                int stashed = depositRawToMailboxInternal(c, player, rawItems, size);
+                c.commit();
+                return stashed;
+            } catch (SQLException ex) {
+                c.rollback();
+                throw ex;
+            } finally {
+                try {
+                    c.setAutoCommit(true);
+                } catch (SQLException ignored) {
+                }
+            }
+        } catch (SQLException ex) {
+            throw new StorageException("depositRawToMailbox failed", ex);
+        }
+    }
+
+    /** 与 depositToMailboxInternal 同一套逻辑，区别只在写入的是调用方给的原始字节。 */
+    private int depositRawToMailboxInternal(Connection c, UUID player, List<byte[]> rawItems, int size)
+            throws SQLException {
+        Set<Integer> occupied = new HashSet<>();
+        try (PreparedStatement ps = c.prepareStatement("SELECT slot FROM " + prefix
+                + "mailbox_items WHERE player_uuid=? FOR UPDATE")) {
+            ps.setString(1, player.toString());
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    occupied.add(rs.getInt(1));
+                }
+            }
+        }
+        List<Integer> free = freeSlots(size, occupied);
+        List<byte[]> leftover = new ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO " + prefix
+                + "mailbox_items (player_uuid, slot, item_data) VALUES (?,?,?) "
+                + "ON DUPLICATE KEY UPDATE item_data=VALUES(item_data)")) {
+            int index = 0;
+            for (byte[] data : rawItems) {
+                if (data == null || data.length == 0) {
+                    continue;
+                }
+                if (index >= free.size()) {
+                    leftover.add(data);
+                    continue;
+                }
+                ps.setString(1, player.toString());
+                ps.setInt(2, free.get(index++));
+                ps.setBytes(3, data);
+                ps.addBatch();
+            }
+            ps.executeBatch();
+        }
+        if (leftover.isEmpty()) {
+            return 0;
+        }
+        stashOverflowRawInternal(c, player, leftover);
+        return leftover.size();
+    }
+
+    private void stashOverflowRawInternal(Connection c, UUID player, List<byte[]> rawItems) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO " + prefix
+                + "mailbox_overflow (player_uuid, item_data, created_at) VALUES (?,?,?)")) {
+            long now = System.currentTimeMillis();
+            for (byte[] data : rawItems) {
+                if (data == null || data.length == 0) {
+                    continue;
+                }
+                ps.setString(1, player.toString());
+                ps.setBytes(2, data);
+                ps.setLong(3, now);
+                ps.addBatch();
+            }
+            ps.executeBatch();
+        }
+    }
+
     private void stashOverflowInternal(Connection c, UUID player, List<ItemStack> items) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO " + prefix
                 + "mailbox_overflow (player_uuid, item_data, created_at) VALUES (?,?,?)")) {

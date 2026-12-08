@@ -1,6 +1,7 @@
 import com.azadkuu.yizhan.api.ApiHandler;
 import com.azadkuu.yizhan.config.PluginConfig;
 import com.azadkuu.yizhan.model.Gift;
+import com.azadkuu.yizhan.service.MailboxService;
 import com.azadkuu.yizhan.storage.Storage;
 import com.azadkuu.yizhan.util.GiftRules;
 import com.sun.net.httpserver.HttpServer;
@@ -18,6 +19,8 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -77,6 +80,28 @@ public final class ApiSmokeTest {
         } catch (Throwable error) {
             check("GiftRules（离线无法加载 Material，跳过）", true);
         }
+
+        // 礼物投递必须是原始字节直通：不反序列化、不改写，按 copies 重复展开
+        List<byte[]> captured = new ArrayList<>();
+        int[] capturedSize = new int[1];
+        Storage recorder = (Storage) Proxy.newProxyInstance(ApiSmokeTest.class.getClassLoader(),
+                new Class<?>[]{Storage.class}, (proxy, method, methodArgs) -> {
+                    if (method.getName().equals("depositRawToMailbox")) {
+                        captured.addAll((List<byte[]>) methodArgs[1]);
+                        capturedSize[0] = (int) methodArgs[2];
+                        return 0;
+                    }
+                    return defaultValue(method.getReturnType());
+                });
+        MailboxService mailbox = new MailboxService(null, cfg, recorder, null);
+        byte[] rawA = {(byte) 0x1F, (byte) 0x8B, 1, 2, 3};
+        byte[] rawB = {9, 8, 7};
+        int stashed = mailbox.deliverGiftRawNow(UUID.randomUUID(), List.of(rawA, rawB), 2);
+        check("raw 按份数展开为 4 件", stashed == 0 && captured.size() == 4);
+        check("raw 引用原字节（A/B/A/B）", captured.size() == 4
+                && Arrays.equals(captured.get(0), rawA) && Arrays.equals(captured.get(1), rawB)
+                && Arrays.equals(captured.get(2), rawA) && Arrays.equals(captured.get(3), rawB));
+        check("raw 传入邮箱容量", capturedSize[0] == cfg.getMailboxSize());
 
         HttpServer server = start(cfg, fakeStorage(List.of()), 18791);
         HttpServer serverWithGift = start(cfg,
