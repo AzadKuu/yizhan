@@ -1236,6 +1236,21 @@ public class YizhanCommand implements CommandExecutor, TabCompleter {
         }
     }
 
+    /** 目录展示名：优先用物品自带的自定义名字，没有才退回礼物 id。 */
+    private static String defaultGiftDisplay(ItemStack item, String fallback) {
+        ItemMeta meta = item.getItemMeta();
+        if (meta != null && meta.hasDisplayName()) {
+            Component name = meta.displayName();
+            if (name != null) {
+                String text = PlainTextComponentSerializer.plainText().serialize(name).trim();
+                if (!text.isEmpty()) {
+                    return text.length() > 128 ? text.substring(0, 128) : text;
+                }
+            }
+        }
+        return fallback;
+    }
+
     private void giftSet(CommandSender sender, String[] args) {
         if (!(sender instanceof Player player)) {
             Msg.send(sender, config.getPrefix(), config.getPlayerOnlyMessage());
@@ -1254,7 +1269,7 @@ public class YizhanCommand implements CommandExecutor, TabCompleter {
         }
         String display = args.length > 3
                 ? String.join(" ", Arrays.copyOfRange(args, 3, args.length))
-                : giftId;
+                : defaultGiftDisplay(item, giftId);
         if (display.length() > 128) {
             display = display.substring(0, 128);
         }
